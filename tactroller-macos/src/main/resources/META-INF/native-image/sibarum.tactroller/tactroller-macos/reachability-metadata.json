@@ -1,0 +1,23 @@
+{
+  "comment": [
+    "MacosInputBackend's CoreGraphics and CoreFoundation downcalls, by shape, written from the sources: it has not",
+    "been traced or built as a native image, since no Mac is in the loop yet. CGEventGetLocation returns a CGPoint",
+    "(two CGFloats, 64-bit) by value, which is the struct shape. The backend is found through ServiceLoader, which",
+    "native-image registers from the services file by itself."
+  ],
+  "reflection": [
+    { "type": "sibarum.tactroller.macos.MacosInputBackend" }
+  ],
+  "resources": [
+    { "glob": "META-INF/services/sibarum.tactroller.api.InputBackend" }
+  ],
+  "foreign": {
+    "downcalls": [
+      { "returnType": "void*", "parameterTypes": ["void*"] },
+      { "returnType": "struct(jdouble,jdouble)", "parameterTypes": ["void*"] },
+      { "returnType": "jboolean", "parameterTypes": ["jint", "jshort"] },
+      { "returnType": "jboolean", "parameterTypes": ["jint", "jint"] },
+      { "returnType": "void", "parameterTypes": ["void*"] }
+    ]
+  }
+}
