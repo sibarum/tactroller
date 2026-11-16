@@ -27,15 +27,42 @@ class InputPublisherTest {
             Set<Key> held, Set<Key> pressed, Set<Key> released,
             Set<MouseButton> heldBtn, Set<MouseButton> pressedBtn, Set<MouseButton> releasedBtn,
             int x, int y, ScrollDelta scroll, boolean focused) {
-        return new InputFrame(held, pressed, released, heldBtn, pressedBtn, releasedBtn,
-                Modifier.from(held), x, y, PointerDelta.ZERO, scroll, focused, 1L);
+        return frame(held, pressed, released, heldBtn, pressedBtn, releasedBtn, Modifier.from(held), x, y,
+                PointerDelta.ZERO, scroll, focused, new int[0], true, List.of());
+    }
+
+    /**
+     * The canonical frame for a test that states only the edge sets: the ordered edges are read off them (key
+     * presses, key releases, button presses, button releases, all at the frame's time and position), and a press
+     * is this window's wherever the pointer is.
+     */
+    private static InputFrame frame(
+            Set<Key> held, Set<Key> pressed, Set<Key> released,
+            Set<MouseButton> heldBtn, Set<MouseButton> pressedBtn, Set<MouseButton> releasedBtn,
+            Set<Modifier> modifiers, int x, int y, PointerDelta motion, ScrollDelta scroll, boolean focused,
+            int[] typed, boolean pointerTarget, List<TouchpadContact> contacts) {
+        List<InputEdge> edges = new ArrayList<>();
+        for (Key k : pressed) {
+            edges.add(InputEdge.key(k, true, 1L));
+        }
+        for (Key k : released) {
+            edges.add(InputEdge.key(k, false, 1L));
+        }
+        for (MouseButton b : pressedBtn) {
+            edges.add(InputEdge.button(b, true, x, y, 1L));
+        }
+        for (MouseButton b : releasedBtn) {
+            edges.add(InputEdge.button(b, false, x, y, 1L));
+        }
+        return new InputFrame(held, pressed, released, heldBtn, pressedBtn, releasedBtn, modifiers, x, y, motion,
+                scroll, focused, 1L, typed, pointerTarget, contacts, edges, pointerTarget);
     }
 
     /** A frame with both routing gates set explicitly — the multi-window shape. */
     private static InputFrame routed(Set<Key> pressed, Set<MouseButton> pressedBtn, ScrollDelta scroll,
                                      int[] typed, boolean focused, boolean pointerTarget) {
-        return new InputFrame(Set.of(), pressed, Set.of(), Set.of(), pressedBtn, Set.of(),
-                Set.of(), 5, 6, PointerDelta.ZERO, scroll, focused, 1L, typed, pointerTarget);
+        return frame(Set.of(), pressed, Set.of(), Set.of(), pressedBtn, Set.of(),
+                Set.of(), 5, 6, PointerDelta.ZERO, scroll, focused, typed, pointerTarget, List.of());
     }
 
     /**
@@ -93,9 +120,8 @@ class InputPublisherTest {
     /** A pointer frame: what is held, the edges, and whether the pointer is over this window. */
     private static InputFrame buttons(Set<MouseButton> heldBtn, Set<MouseButton> pressedBtn,
                                       Set<MouseButton> releasedBtn, boolean pointerTarget) {
-        return new InputFrame(Set.of(), Set.of(), Set.of(), heldBtn, pressedBtn, releasedBtn,
-                Set.of(), 5, 6, PointerDelta.ZERO, new ScrollDelta(0, 0), true, 1L,
-                new int[0], pointerTarget);
+        return frame(Set.of(), Set.of(), Set.of(), heldBtn, pressedBtn, releasedBtn,
+                Set.of(), 5, 6, PointerDelta.ZERO, new ScrollDelta(0, 0), true, new int[0], pointerTarget, List.of());
     }
 
     /**
@@ -147,8 +173,8 @@ class InputPublisherTest {
     /** A pointer frame carrying motion, with the gate and the held buttons set explicitly. */
     private static InputFrame moved(Set<MouseButton> heldBtn, Set<MouseButton> pressedBtn,
                                     PointerDelta motion, boolean pointerTarget) {
-        return new InputFrame(Set.of(), Set.of(), Set.of(), heldBtn, pressedBtn, Set.of(),
-                Set.of(), 5, 6, motion, new ScrollDelta(0, 0), true, 1L, new int[0], pointerTarget);
+        return frame(Set.of(), Set.of(), Set.of(), heldBtn, pressedBtn, Set.of(),
+                Set.of(), 5, 6, motion, new ScrollDelta(0, 0), true, new int[0], pointerTarget, List.of());
     }
 
     /**
@@ -262,9 +288,8 @@ class InputPublisherTest {
 
     /** A frame with explicit held keys, for the focus-transition cases. */
     private static InputFrame held(Set<Key> heldKeys, boolean focused) {
-        return new InputFrame(heldKeys, Set.of(), Set.of(), Set.of(), Set.of(), Set.of(),
-                Modifier.from(heldKeys), 0, 0, PointerDelta.ZERO, ScrollDelta.ZERO, focused, 1L,
-                new int[0], true);
+        return frame(heldKeys, Set.of(), Set.of(), Set.of(), Set.of(), Set.of(),
+                Modifier.from(heldKeys), 0, 0, PointerDelta.ZERO, ScrollDelta.ZERO, focused, new int[0], true, List.of());
     }
 
     /**
@@ -354,7 +379,8 @@ class InputPublisherTest {
     /** A frame carrying ordered edges, nothing held at the end of it, over this window. */
     private static InputFrame edges(InputEdge... edges) {
         return new InputFrame(Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), Set.of(),
-                Set.of(), 5, 6, PointerDelta.ZERO, ScrollDelta.ZERO, true, 1L, new int[0], true, List.of(), List.of(edges));
+                Set.of(), 5, 6, PointerDelta.ZERO, ScrollDelta.ZERO, true, 1L, new int[0], true, List.of(), List.of(edges),
+                true);
     }
 
     /**
@@ -458,8 +484,8 @@ class InputPublisherTest {
 
     /** A frame carrying touchpad contacts, with the positional gate set explicitly. */
     private static InputFrame touch(boolean pointerTarget, TouchpadContact... contacts) {
-        return new InputFrame(Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), Set.of(),
-                Set.of(), 5, 6, PointerDelta.ZERO, ScrollDelta.ZERO, true, 1L, new int[0], pointerTarget,
+        return frame(Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), Set.of(),
+                Set.of(), 5, 6, PointerDelta.ZERO, ScrollDelta.ZERO, true, new int[0], pointerTarget,
                 List.of(contacts));
     }
 

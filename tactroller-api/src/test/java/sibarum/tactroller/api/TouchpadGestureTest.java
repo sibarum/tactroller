@@ -260,6 +260,6 @@ class TouchpadGestureTest {
     private static InputFrame frame(long atMs, List<TouchpadContact> contacts) {
         return new InputFrame(java.util.Set.of(), java.util.Set.of(), java.util.Set.of(), java.util.Set.of(),
                 java.util.Set.of(), java.util.Set.of(), java.util.Set.of(), 400, 300, PointerDelta.ZERO,
-                ScrollDelta.ZERO, true, ms(atMs), InputBackend.NO_CHARS, true, contacts);
+                ScrollDelta.ZERO, true, ms(atMs), InputBackend.NO_CHARS, true, contacts, List.of(), true);
     }
 }
