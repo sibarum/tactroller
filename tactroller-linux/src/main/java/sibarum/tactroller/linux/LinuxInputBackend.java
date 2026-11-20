@@ -437,6 +437,7 @@ public final class LinuxInputBackend implements InputBackend {
         m.put(Key.PERIOD, (long) '.');
         m.put(Key.SLASH, (long) '/');
         m.put(Key.GRAVE_ACCENT, (long) '`');
+        m.put(Key.MENU, 0xFF67L);         // XK_Menu (evdev KEY_COMPOSE under the default xkb keymap)
         return m;
     }
 }

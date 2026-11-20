@@ -1000,6 +1000,7 @@ public final class WindowsInputBackend implements InputBackend {
         m.put(Key.PERIOD, 0xBE);
         m.put(Key.SLASH, 0xBF);
         m.put(Key.GRAVE_ACCENT, 0xC0);
+        m.put(Key.MENU, 0x5D);            // VK_APPS, the context-menu key
         return m;
     }
 }

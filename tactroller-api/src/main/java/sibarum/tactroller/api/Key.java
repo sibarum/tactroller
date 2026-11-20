@@ -41,5 +41,8 @@ public enum Key {
 
     // --- appended: punctuation (US layout physical positions) ---
     MINUS, EQUAL, LEFT_BRACKET, RIGHT_BRACKET, BACKSLASH,
-    SEMICOLON, APOSTROPHE, COMMA, PERIOD, SLASH, GRAVE_ACCENT
+    SEMICOLON, APOSTROPHE, COMMA, PERIOD, SLASH, GRAVE_ACCENT,
+
+    // --- appended: the context-menu key (Windows VK_APPS, X11 Menu, macOS kVK_ContextualMenu) ---
+    MENU
 }

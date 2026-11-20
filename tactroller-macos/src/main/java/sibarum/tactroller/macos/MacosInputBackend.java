@@ -183,6 +183,7 @@ public final class MacosInputBackend implements InputBackend {
         m.put(Key.LEFT_CONTROL, 0x3B); m.put(Key.RIGHT_CONTROL, 0x3E);
         m.put(Key.LEFT_ALT, 0x3A); m.put(Key.RIGHT_ALT, 0x3D);
         m.put(Key.LEFT_SUPER, 0x37); m.put(Key.RIGHT_SUPER, 0x36);
+        m.put(Key.MENU, 0x6E);            // kVK_ContextualMenu: a PC keyboard's Menu key; Apple keyboards have none
         return m;
     }
 }
