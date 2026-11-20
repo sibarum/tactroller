@@ -59,9 +59,13 @@ import static java.lang.foreign.ValueLayout.JAVA_SHORT;
  * enforces this by scanning bytecode.
  *
  * <p>Pointer lock supports both {@link PointerLockMode#RECENTER} (warp-to-center each drain) and
- * {@link PointerLockMode#RAW} (RawInput deltas). Note that it manipulates <b>globally</b>-scoped state
- * ({@code ClipCursor}, {@code ShowCursor}, {@code SetCursorPos}), so at most one window in a process should
- * hold the lock at a time; the application arbitrates that today.
+ * {@link PointerLockMode#RAW} (RawInput deltas). Under {@code RAW} the hidden cursor is confined to the window's
+ * client rect with {@code ClipCursor} while the window is in the foreground (re-asserted on every poll, so a window
+ * that moves or resizes is followed and one brought back to the front is clipped again; released while it is not in
+ * front, and on unlock, detach and close), and the absolute position reported for the pointer and for button edges is
+ * pinned where the pointer was when the lock was taken ({@link PointerPin}). Note that the lock manipulates
+ * <b>globally</b>-scoped state ({@code ClipCursor}, {@code ShowCursor}, {@code SetCursorPos}), so at most one window
+ * in a process should hold the lock at a time; the application arbitrates that today.
  */
 public final class WindowsInputBackend implements InputBackend {
 
@@ -164,6 +168,17 @@ public final class WindowsInputBackend implements InputBackend {
     private volatile PointerLockMode lockMode;
     /** Where the cursor was when the lock was taken, in screen pixels, so unlocking can put it back. */
     private volatile int[] preLockCursor;
+    /**
+     * Under a {@code RAW} lock, where the pointer is reported to be: the client point it was at when the lock was
+     * taken ({@link PointerPin#pack packed}), or {@link #NO_PIN} with no {@code RAW} lock held.
+     */
+    private volatile long pinnedClient = NO_PIN;
+    /** {@link #pinnedClient} on the screen as the window last stood, refreshed by {@link #holdRawLock()}. */
+    private volatile long pinnedScreen;
+    /** Whether this backend's {@code ClipCursor} is the one in force (loop/poll thread; detach and close too). */
+    private volatile boolean clipping;
+    private MemorySegment clipRect;          // reusable RECT for holdRawLock (loop/poll thread)
+    private static final long NO_PIN = Long.MIN_VALUE;
 
     @Override
     public String name() {
@@ -203,6 +218,7 @@ public final class WindowsInputBackend implements InputBackend {
                     FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, JAVA_INT));
 
             pointBuffer = arena.allocate(POINT);
+            clipRect = arena.allocate(16);   // RECT { left, top, right, bottom }
 
             // RawInput (wheel, raw motion, typed text) is process-scoped, so the hub owns it and fans each
             // report into this instance via acceptRawMouse/acceptChars. Never register RawInput from here.
@@ -250,6 +266,12 @@ public final class WindowsInputBackend implements InputBackend {
      * queued: it can only end a press this window was shown, and the poll settles a press that was never queued.
      */
     void acceptButton(MouseButton button, boolean down, int x, int y, long nanos) {
+        if (pinnedClient != NO_PIN) {
+            // Under a RAW lock the press is where the pointer is said to be, not where the hidden cursor drifted.
+            long pin = pinnedScreen;
+            x = PointerPin.x(pin);
+            y = PointerPin.y(pin);
+        }
         if (down && coveredAt(x, y)) {
             return;
         }
@@ -350,12 +372,20 @@ public final class WindowsInputBackend implements InputBackend {
             return STILL_POINTER;
         }
         try {
-            int ok = (int) getCursorPos.invokeExact(pointBuffer);
-            if (ok == 0) {
-                throw new BackendException("GetCursorPos returned FALSE");
+            int x;
+            int y;
+            if (pinnedClient != NO_PIN) {
+                long pin = holdRawLock();
+                x = PointerPin.x(pin);
+                y = PointerPin.y(pin);
+            } else {
+                int ok = (int) getCursorPos.invokeExact(pointBuffer);
+                if (ok == 0) {
+                    throw new BackendException("GetCursorPos returned FALSE");
+                }
+                x = pointBuffer.get(JAVA_INT, 0);
+                y = pointBuffer.get(JAVA_INT, 4);
             }
-            int x = pointBuffer.get(JAVA_INT, 0);
-            int y = pointBuffer.get(JAVA_INT, 4);
             int held = (down(VK_LBUTTON) ? 1 : 0) | (down(VK_RBUTTON) ? 2 : 0) | (down(VK_MBUTTON) ? 4 : 0);
             return new PointerState(x, y, BUTTON_SETS[held]);
         } catch (BackendException e) {
@@ -496,6 +526,11 @@ public final class WindowsInputBackend implements InputBackend {
             return PointerDelta.ZERO;
         }
         if (mode == PointerLockMode.RAW) {
+            try {
+                holdRawLock();   // an application that only drains deltas still keeps its window's clip
+            } catch (Throwable t) {
+                throw wrap("ClipCursor failed", t);
+            }
             int dx = rawDx.getAndSet(0);
             int dy = rawDy.getAndSet(0);
             return (dx == 0 && dy == 0) ? PointerDelta.ZERO : new PointerDelta(dx, dy);
@@ -543,12 +578,89 @@ public final class WindowsInputBackend implements InputBackend {
                 preLockCursor = screenCursorPoint();
                 int ignored = (int) showCursor.invokeExact(0); // hide (best effort)
             }
+            if (mode == PointerLockMode.RAW) {
+                if (pinnedClient == NO_PIN) {
+                    pinnedClient = pinFor(preLockCursor);
+                }
+                holdRawLock();
+            } else {
+                pinnedClient = NO_PIN;
+                releaseClip();
+            }
             if (mode == PointerLockMode.RECENTER) {
                 int[] c = centerScreenPoint();
                 int ignored = (int) setCursorPos.invokeExact(c[0], c[1]);
             }
         } catch (Throwable t) {
             throw new BackendException("Failed to lock pointer", t);
+        }
+    }
+
+    /**
+     * The client point a {@code RAW} lock pins the pointer to: where the cursor was when the lock was taken, or the
+     * client area's centre when that is not known. {@link #holdRawLock()} keeps it inside the client rect.
+     */
+    private long pinFor(int[] screen) throws Throwable {
+        if (screen != null) {
+            int[] c = toClient(screen[0], screen[1]);
+            return PointerPin.pack(c[0], c[1]);
+        }
+        int[] centre = centerScreenPoint();
+        int[] c = toClient(centre[0], centre[1]);
+        return PointerPin.pack(c[0], c[1]);
+    }
+
+    /**
+     * Keep a {@code RAW} lock's promises for this poll, and say where the pointer is pinned on the screen (loop/poll
+     * thread). While the window is in the foreground the hidden cursor is clipped to its client rect, measured afresh
+     * each time, so a window that has moved or resized is followed and a clip the system dropped (another program's
+     * {@code ClipCursor}, a desktop switch) is put back; while it is not, the clip is let go, so the person can use
+     * the program they switched to, and it is taken again when the window is back in front. The pin is refreshed on
+     * the way, so it moves with the window. With no {@code RAW} lock held, nothing is done.
+     */
+    @SuppressWarnings("restricted")
+    private long holdRawLock() throws Throwable {
+        long pin = pinnedClient;
+        long hwnd = attachedHwnd;
+        if (pin == NO_PIN || unattended) {
+            return pinnedScreen;
+        }
+        if (hwnd == 0L) {
+            pinnedScreen = pin;                    // no window: client coordinates are the screen's
+            return pin;
+        }
+        MemorySegment w = MemorySegment.ofAddress(hwnd);
+        if ((int) getClientRect.invokeExact(w, clipRect) == 0) {
+            return pinnedScreen;
+        }
+        int width = clipRect.get(JAVA_INT, 8);
+        int height = clipRect.get(JAVA_INT, 12);
+        pointBuffer.set(JAVA_INT, 0, 0);
+        pointBuffer.set(JAVA_INT, 4, 0);
+        if ((int) clientToScreen.invokeExact(w, pointBuffer) == 0) {
+            return pinnedScreen;
+        }
+        int left = pointBuffer.get(JAVA_INT, 0);
+        int top = pointBuffer.get(JAVA_INT, 4);
+        long onScreen = PointerPin.onScreen(pin, left, top, width, height);
+        pinnedScreen = onScreen;
+        if (width <= 0 || height <= 0 || !isFocused()) {
+            releaseClip();                         // minimised, or another window is in front: the desk's cursor
+            return onScreen;
+        }
+        clipRect.set(JAVA_INT, 0, left);
+        clipRect.set(JAVA_INT, 4, top);
+        clipRect.set(JAVA_INT, 8, left + width);
+        clipRect.set(JAVA_INT, 12, top + height);
+        clipping = (int) clipCursor.invokeExact(clipRect) != 0;
+        return onScreen;
+    }
+
+    /** Let go of this backend's {@code ClipCursor}, if it holds one: {@code ClipCursor(NULL)} frees the cursor. */
+    private void releaseClip() throws Throwable {
+        if (clipping) {
+            clipping = false;
+            int ignored = (int) clipCursor.invokeExact(MemorySegment.NULL);
         }
     }
 
@@ -562,6 +674,8 @@ public final class WindowsInputBackend implements InputBackend {
             return;
         }
         try {
+            pinnedClient = NO_PIN;
+            releaseClip();                         // freed first, or putting it back could be clipped short
             int[] back = preLockCursor;
             preLockCursor = null;
             if (back != null) {
@@ -598,6 +712,11 @@ public final class WindowsInputBackend implements InputBackend {
 
     @Override
     public void detach() {
+        try {
+            releaseClip();                         // a clip to a window that is gone would hold the cursor in its place
+        } catch (Throwable t) {
+            // detaching goes on: the clip is the system's to drop when the window is destroyed
+        }
         attachedHwnd = 0L;
         unattended = false;
         WindowsRawInputHub.reconsider();
@@ -703,7 +822,13 @@ public final class WindowsInputBackend implements InputBackend {
         }
         try (Arena a = Arena.ofConfined()) {
             MemorySegment pt = a.allocate(POINT);
-            if ((int) getCursorPos.invokeExact(pt) == 0) {
+            boolean pinned = pinnedClient != NO_PIN;
+            if (pinned) {
+                // Under a RAW lock the pointer is where it is pinned, and the questions are asked about that point.
+                long pin = pinnedScreen;
+                pt.set(JAVA_INT, 0, PointerPin.x(pin));
+                pt.set(JAVA_INT, 4, PointerPin.y(pin));
+            } else if ((int) getCursorPos.invokeExact(pt) == 0) {
                 return PointerTarget.ELSEWHERE;
             }
             if (!topmostAt(hwnd, pt)) {
@@ -721,7 +846,8 @@ public final class WindowsInputBackend implements InputBackend {
             if (!inClient) {
                 return PointerTarget.ELSEWHERE;
             }
-            return inResizeBand(hwnd) ? PointerTarget.WINDOW_MANAGER : PointerTarget.CONTENT;
+            // A locked pointer resizes nothing: its presses are the content's wherever the pin sits.
+            return !pinned && inResizeBand(hwnd) ? PointerTarget.WINDOW_MANAGER : PointerTarget.CONTENT;
         } catch (Throwable t) {
             throw wrap("GetClientRect/ScreenToClient failed", t);
         }
