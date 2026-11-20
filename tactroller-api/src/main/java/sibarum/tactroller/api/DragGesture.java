@@ -164,14 +164,36 @@ public final class DragGesture {
      */
     public List<DragEvent> feed(InputEvent event) {
         Objects.requireNonNull(event, "event");
-        return report(switch (event) {
-            case InputEvent.ButtonPressed p -> onPress(p);
-            case InputEvent.PointerMoved m -> onMove(m);
-            case InputEvent.ButtonReleased r -> onRelease(r);
-            case InputEvent.KeyPressed k -> onKey(k);
-            default -> List.of();
-        });
+        produced = List.of();
+        event.emitTo(hears);
+        return report(produced);
     }
+
+    /** What the event just {@linkplain #feed fed} produced; set by {@link #hears}, read straight after. */
+    private List<DragEvent> produced = List.of();
+
+    /** The four kinds of event the gesture reads; every other kind is the sink's no-op. */
+    private final InputSink hears = new InputSink() {
+        @Override
+        public void buttonPressed(MouseButton button, int x, int y, long timestampNanos) {
+            produced = onPress(button, x, y, timestampNanos);
+        }
+
+        @Override
+        public void pointerMoved(int x, int y, int dx, int dy, long timestampNanos) {
+            produced = onMove(x, y, dx, dy, timestampNanos);
+        }
+
+        @Override
+        public void buttonReleased(MouseButton button, int x, int y, long timestampNanos) {
+            produced = onRelease(button, x, y, timestampNanos);
+        }
+
+        @Override
+        public void keyPressed(Key key, long timestampNanos) {
+            produced = onKey(key, timestampNanos);
+        }
+    };
 
     /**
      * Count what the recognizer decided, by kind, and hand the list straight back.
@@ -221,18 +243,18 @@ public final class DragGesture {
         offsetY = 0;
     }
 
-    private List<DragEvent> onPress(InputEvent.ButtonPressed p) {
+    private List<DragEvent> onPress(MouseButton button, int px, int py, long nanos) {
         // A second button pressed mid-gesture does not start a competing one: a gesture is owned by the
         // button that began it until that button comes back up.
-        if (active != null || !buttons.contains(p.button())) {
+        if (active != null || !buttons.contains(button)) {
             return List.of();
         }
-        active = p.button();
-        pressNanos = p.timestampNanos();
-        startX = p.x();
-        startY = p.y();
-        x = p.x();
-        y = p.y();
+        active = button;
+        pressNanos = nanos;
+        startX = px;
+        startY = py;
+        x = px;
+        y = py;
         offsetX = 0;
         offsetY = 0;
         farEnough = false;
@@ -241,29 +263,29 @@ public final class DragGesture {
         return List.of();   // a press is not yet anything; it may become a click or a drag
     }
 
-    private List<DragEvent> onMove(InputEvent.PointerMoved m) {
-        x = m.x();
-        y = m.y();
+    private List<DragEvent> onMove(int mx, int my, int dx, int dy, long nanos) {
+        x = mx;
+        y = my;
         if (active == null || spent) {
             return List.of();
         }
-        offsetX += m.dx();
-        offsetY += m.dy();
+        offsetX += dx;
+        offsetY += dy;
         if (dragging) {
             return List.of(new DragEvent.DragOver(
-                    active, startX, startY, x, y, offsetX, offsetY, m.dx(), m.dy(), m.timestampNanos()));
+                    active, startX, startY, x, y, offsetX, offsetY, dx, dy, nanos));
         }
-        return promote(m.timestampNanos());
+        return promote(nanos);
     }
 
-    private List<DragEvent> onRelease(InputEvent.ButtonReleased r) {
-        if (active == null || r.button() != active) {
+    private List<DragEvent> onRelease(MouseButton released, int rx, int ry, long nanos) {
+        if (active == null || released != active) {
             return List.of();
         }
         // Trust the release's own position over the last move's: a release can carry a position no move
         // reported, and the drop point is the one coordinate in the gesture that has to be exact.
-        x = r.x();
-        y = r.y();
+        x = rx;
+        y = ry;
         MouseButton button = active;
         boolean wasDragging = dragging;
         boolean wasFarEnough = farEnough;
@@ -277,7 +299,7 @@ public final class DragGesture {
             return List.of();       // already cancelled; this release is the tail of a finished gesture
         }
         DragEvent end = new DragEvent.DragEnded(
-                button, startX, startY, x, y, offsetX, offsetY, false, r.timestampNanos());
+                button, startX, startY, x, y, offsetX, offsetY, false, nanos);
         if (wasDragging) {
             return List.of(end);
         }
@@ -287,14 +309,14 @@ public final class DragGesture {
             // so the consumer still gets the one event where it builds what is being dropped.
             return List.of(
                     new DragEvent.DragStarted(
-                            button, startX, startY, x, y, offsetX, offsetY, r.timestampNanos()),
+                            button, startX, startY, x, y, offsetX, offsetY, nanos),
                     end);
         }
         return List.of();           // never travelled: a click, which the raw button events already cover
     }
 
-    private List<DragEvent> onKey(InputEvent.KeyPressed k) {
-        if (k.key() != Key.ESCAPE || active == null || spent) {
+    private List<DragEvent> onKey(Key key, long nanos) {
+        if (key != Key.ESCAPE || active == null || spent) {
             return List.of();
         }
         // The gesture is over but the button is still down, so stay latched on it: re-crossing the
@@ -307,7 +329,7 @@ public final class DragGesture {
             return List.of();       // nothing had started, so there is nothing to tell the consumer
         }
         return List.of(new DragEvent.DragEnded(
-                active, startX, startY, x, y, offsetX, offsetY, true, k.timestampNanos()));
+                active, startX, startY, x, y, offsetX, offsetY, true, nanos));
     }
 
     /** Start the drag if the distance is met and the hold has elapsed. The single promotion point. */

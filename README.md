@@ -74,19 +74,24 @@ try (Tactroller t = Tactroller.open()) {
 
 ```java
 try (Tactroller t = Tactroller.open()) {
-    t.addListener(e -> {
-        switch (e) {
-            case InputEvent.KeyPressed k     -> System.out.println("down " + k.key());
-            case InputEvent.KeyReleased k    -> System.out.println("up " + k.key());
-            case InputEvent.PointerMoved m   -> System.out.println("move " + m.x() + "," + m.y());
-            case InputEvent.ButtonPressed b  -> System.out.println("click " + b.button());
-            case InputEvent.ButtonReleased b -> System.out.println("release " + b.button());
+    InputSink print = new InputSink() {         // override the kinds you care about; the rest are no-ops
+        @Override public void keyPressed(Key key, long nanos)    { System.out.println("down " + key); }
+        @Override public void keyReleased(Key key, long nanos)   { System.out.println("up " + key); }
+        @Override public void pointerMoved(int x, int y, int dx, int dy, long nanos) {
+            System.out.println("move " + x + "," + y);
         }
-    });
+        @Override public void buttonPressed(MouseButton b, int x, int y, long nanos)  { System.out.println("click " + b); }
+        @Override public void buttonReleased(MouseButton b, int x, int y, long nanos) { System.out.println("release " + b); }
+    };
+    t.addListener(e -> e.emitTo(print));
     t.start();          // daemon event loop, default 125 Hz; t.start(hz) to tune
     Thread.sleep(10_000);
 }                       // close() stops the loop and releases native resources
 ```
+
+`InputEvent` is not sealed and is not switched over: each event calls the one `InputSink` method for its
+kind. The sink's methods are no-ops by default, so a kind of event added later breaks no consumer that does
+not ask for it.
 
 ### Drag gestures
 

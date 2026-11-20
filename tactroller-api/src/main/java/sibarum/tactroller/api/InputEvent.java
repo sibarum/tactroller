@@ -10,22 +10,20 @@ import java.util.List;
  * presses, releases and movement. Because that derivation lives in one place, the event stream
  * has the same semantics regardless of which native backend is underneath.
  *
- * <p>Switch over the permitted subtypes to handle events:
+ * <p>Handle an event by handing it to an {@link InputSink} that overrides the kinds it cares about;
+ * the event calls the one method for its own kind, and every other method is a no-op:
  * <pre>{@code
- * switch (event) {
- *     case InputEvent.KeyPressed k     -> ...
- *     case InputEvent.KeyReleased k    -> ...
- *     case InputEvent.PointerMoved m   -> ...
- *     case InputEvent.ButtonPressed b  -> ...
- *     case InputEvent.ButtonReleased b -> ...
- *     case InputEvent.Scrolled s       -> ...
- *     case InputEvent.CharTyped c      -> ...
- *     case InputEvent.FocusChanged f   -> ...
- *     case InputEvent.TouchpadChanged t -> ...
- * }
+ * event.emitTo(new InputSink() {
+ *     @Override public void keyPressed(Key key, long t) { ... }
+ *     @Override public void pointerMoved(int x, int y, int dx, int dy, long t) { ... }
+ * });
  * }</pre>
+ *
+ * <p>Not sealed, and not to be switched over: a switch over the kinds is a closed list kept outside
+ * the type, which every new kind of event breaks. The sink's no-op defaults are what let a kind be
+ * added without breaking a consumer that never asked for it.
  */
-public sealed interface InputEvent {
+public interface InputEvent {
 
     /**
      * Monotonic capture time from {@link System#nanoTime()}. Meaningful only for computing
@@ -33,11 +31,24 @@ public sealed interface InputEvent {
      */
     long timestampNanos();
 
+    /** Hand this event to {@code sink}: call the one method of it for this event's kind, with its fields. */
+    void emitTo(InputSink sink);
+
     /** A key transitioned from up to down. */
-    record KeyPressed(Key key, long timestampNanos) implements InputEvent {}
+    record KeyPressed(Key key, long timestampNanos) implements InputEvent {
+        @Override
+        public void emitTo(InputSink sink) {
+            sink.keyPressed(key, timestampNanos);
+        }
+    }
 
     /** A key transitioned from down to up. */
-    record KeyReleased(Key key, long timestampNanos) implements InputEvent {}
+    record KeyReleased(Key key, long timestampNanos) implements InputEvent {
+        @Override
+        public void emitTo(InputSink sink) {
+            sink.keyReleased(key, timestampNanos);
+        }
+    }
 
     /**
      * The pointer changed position.
@@ -48,13 +59,28 @@ public sealed interface InputEvent {
      * @param dx change from the previous sample
      * @param dy change from the previous sample
      */
-    record PointerMoved(int x, int y, int dx, int dy, long timestampNanos) implements InputEvent {}
+    record PointerMoved(int x, int y, int dx, int dy, long timestampNanos) implements InputEvent {
+        @Override
+        public void emitTo(InputSink sink) {
+            sink.pointerMoved(x, y, dx, dy, timestampNanos);
+        }
+    }
 
     /** A mouse button transitioned from up to down, with the pointer position at that moment. */
-    record ButtonPressed(MouseButton button, int x, int y, long timestampNanos) implements InputEvent {}
+    record ButtonPressed(MouseButton button, int x, int y, long timestampNanos) implements InputEvent {
+        @Override
+        public void emitTo(InputSink sink) {
+            sink.buttonPressed(button, x, y, timestampNanos);
+        }
+    }
 
     /** A mouse button transitioned from down to up, with the pointer position at that moment. */
-    record ButtonReleased(MouseButton button, int x, int y, long timestampNanos) implements InputEvent {}
+    record ButtonReleased(MouseButton button, int x, int y, long timestampNanos) implements InputEvent {
+        @Override
+        public void emitTo(InputSink sink) {
+            sink.buttonReleased(button, x, y, timestampNanos);
+        }
+    }
 
     /**
      * The scroll wheel moved.
@@ -64,7 +90,12 @@ public sealed interface InputEvent {
      * @param x       pointer position when the scroll occurred
      * @param y       pointer position when the scroll occurred
      */
-    record Scrolled(double xOffset, double yOffset, int x, int y, long timestampNanos) implements InputEvent {}
+    record Scrolled(double xOffset, double yOffset, int x, int y, long timestampNanos) implements InputEvent {
+        @Override
+        public void emitTo(InputSink sink) {
+            sink.scrolled(xOffset, yOffset, x, y, timestampNanos);
+        }
+    }
 
     /**
      * A character was produced by the keyboard — the <em>text</em> channel, distinct from
@@ -76,7 +107,12 @@ public sealed interface InputEvent {
      *
      * @param codepoint the produced Unicode code point
      */
-    record CharTyped(int codepoint, long timestampNanos) implements InputEvent {}
+    record CharTyped(int codepoint, long timestampNanos) implements InputEvent {
+        @Override
+        public void emitTo(InputSink sink) {
+            sink.charTyped(codepoint, timestampNanos);
+        }
+    }
 
     /**
      * The attached window gained or lost input focus. Only emitted when a window is attached via
@@ -84,7 +120,12 @@ public sealed interface InputEvent {
      *
      * @param focused {@code true} if the window is now focused
      */
-    record FocusChanged(boolean focused, long timestampNanos) implements InputEvent {}
+    record FocusChanged(boolean focused, long timestampNanos) implements InputEvent {
+        @Override
+        public void emitTo(InputSink sink) {
+            sink.focusChanged(focused, timestampNanos);
+        }
+    }
 
     /**
      * The fingers on the touchpad changed: one landed, lifted or moved. Carries every contact now on the surface,
@@ -98,6 +139,11 @@ public sealed interface InputEvent {
     record TouchpadChanged(List<TouchpadContact> contacts, long timestampNanos) implements InputEvent {
         public TouchpadChanged {
             contacts = List.copyOf(contacts);
+        }
+
+        @Override
+        public void emitTo(InputSink sink) {
+            sink.touchpadChanged(contacts, timestampNanos);
         }
     }
 }

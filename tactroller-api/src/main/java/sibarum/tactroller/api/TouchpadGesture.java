@@ -181,39 +181,54 @@ public final class TouchpadGesture {
      */
     public List<GestureEvent> feed(InputEvent event) {
         Objects.requireNonNull(event, "event");
-        switch (event) {
-            case InputEvent.TouchpadChanged t -> {
-                if (!buttonsHeld.isEmpty() && !t.contacts().isEmpty()) {
-                    clicked = true;
-                }
-                lastContacts = t.contacts();
-                return advance(t.contacts(), t.timestampNanos());
-            }
-            case InputEvent.PointerMoved m -> {
-                pointerX = m.x();
-                pointerY = m.y();
-            }
-            case InputEvent.ButtonPressed b -> {
-                pointerX = b.x();
-                pointerY = b.y();
-                buttonsHeld.add(b.button());
-                if (!lastContacts.isEmpty()) {
-                    clicked = true;   // pressing the pad down is a click, whatever the fingers did
-                }
-            }
-            case InputEvent.ButtonReleased b -> {
-                pointerX = b.x();
-                pointerY = b.y();
-                buttonsHeld.remove(b.button());
-            }
-            case InputEvent.Scrolled s -> {
-                pointerX = s.x();
-                pointerY = s.y();
-            }
-            default -> { }
-        }
-        return List.of();
+        produced = List.of();
+        event.emitTo(hears);
+        return produced;
     }
+
+    /** What the event just {@linkplain #feed(InputEvent) fed} produced; set by {@link #hears}, read straight after. */
+    private List<GestureEvent> produced = List.of();
+
+    /** The kinds of event the recogniser reads; every other kind is the sink's no-op. */
+    private final InputSink hears = new InputSink() {
+        @Override
+        public void touchpadChanged(List<TouchpadContact> contacts, long timestampNanos) {
+            if (!buttonsHeld.isEmpty() && !contacts.isEmpty()) {
+                clicked = true;
+            }
+            lastContacts = contacts;
+            produced = advance(contacts, timestampNanos);
+        }
+
+        @Override
+        public void pointerMoved(int x, int y, int dx, int dy, long timestampNanos) {
+            pointerX = x;
+            pointerY = y;
+        }
+
+        @Override
+        public void buttonPressed(MouseButton button, int x, int y, long timestampNanos) {
+            pointerX = x;
+            pointerY = y;
+            buttonsHeld.add(button);
+            if (!lastContacts.isEmpty()) {
+                clicked = true;   // pressing the pad down is a click, whatever the fingers did
+            }
+        }
+
+        @Override
+        public void buttonReleased(MouseButton button, int x, int y, long timestampNanos) {
+            pointerX = x;
+            pointerY = y;
+            buttonsHeld.remove(button);
+        }
+
+        @Override
+        public void scrolled(double xOffset, double yOffset, int x, int y, long timestampNanos) {
+            pointerX = x;
+            pointerY = y;
+        }
+    };
 
     /**
      * Abandon any gesture in flight without emitting anything, for a consumer tearing down what the gesture refers

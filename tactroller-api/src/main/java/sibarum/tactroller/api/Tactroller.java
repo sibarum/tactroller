@@ -35,7 +35,8 @@ import sibarum.probe.Zone;
  * try (Tactroller t = Tactroller.open()) {
  *     t.attach(NativeWindow.ofHwnd(hwnd));
  *     t.setCoordinateSpace(CoordinateSpace.CLIENT);
- *     t.addListener(e -> { switch (e) { ... } });
+ *     InputSink sink = new InputSink() { ... };  // override the kinds you handle
+ *     t.addListener(e -> e.emitTo(sink));
  *     t.start();
  * }
  * }</pre>
