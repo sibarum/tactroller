@@ -42,7 +42,8 @@
         { "returnType": "jint", "parameterTypes": ["jint", "jshort", "jshort", "jshort", "void*", "void*", "void*", "jint"] },
         { "returnType": "jint", "parameterTypes": ["jint", "jshort", "jshort", "void*", "void*", "void*", "void*", "jint"] },
         { "returnType": "void*", "parameterTypes": ["jint", "jint", "void*", "void*", "jint", "jint", "jint"] },
-        { "returnType": "jint", "parameterTypes": ["void*", "jint", "void*", "jint"] }
+        { "returnType": "jint", "parameterTypes": ["void*", "jint", "void*", "jint"] },
+        { "returnType": "jint", "parameterTypes": ["jint", "void*", "void*", "jint", "jint"] }
       ]
   }
 }

@@ -8,6 +8,7 @@ import sibarum.tactroller.api.MouseButton;
 import sibarum.tactroller.api.NativeWindow;
 import sibarum.tactroller.api.PointerDelta;
 import sibarum.tactroller.api.PointerLockMode;
+import sibarum.tactroller.api.PointerSample;
 import sibarum.tactroller.api.PointerTarget;
 import sibarum.tactroller.api.PointerState;
 import sibarum.tactroller.api.ScrollDelta;
@@ -123,6 +124,7 @@ public final class WindowsInputBackend implements InputBackend {
     // Typed characters (UTF-16 units) accumulated on the pump thread, drained by the loop/poll thread.
     private final StringBuilder charBuf = new StringBuilder();
     private final Object charLock = new Object();
+    private long charsDropped;   // under charLock: see InputBackend.charsDropped
     // Key and button edges, in order, queued on the pump thread, drained by the loop/poll thread.
     private final ArrayDeque<InputEdge> edgeQueue = new ArrayDeque<>();
     private final Object edgeLock = new Object();
@@ -148,6 +150,8 @@ public final class WindowsInputBackend implements InputBackend {
     private MethodHandle isChild;
     private MethodHandle getSystemMetrics;
     private MethodHandle getDpiForWindow;
+    private MethodHandle getMouseMovePointsEx;
+    private MethodHandle getTickCount;
     private MethodHandle sendMessageW;
     private MethodHandle getWindowThreadProcessId;
     private MethodHandle getCurrentThreadId;
@@ -179,6 +183,22 @@ public final class WindowsInputBackend implements InputBackend {
     private volatile boolean clipping;
     private MemorySegment clipRect;          // reusable RECT for holdRawLock (loop/poll thread)
     private static final long NO_PIN = Long.MIN_VALUE;
+
+    // Pointer history (pointerHistory, drainPointerPath): the points GetMouseMovePointsEx keeps, read back to the one
+    // reported last. MOUSEMOVEPOINT { int x; int y; DWORD time; ULONG_PTR dwExtraInfo; } is 24 bytes on x64.
+    private static final int MOUSEMOVEPOINT_BYTES = 24;
+    /** The most the system keeps: 64 points, about a quarter of a second of a 250 Hz mouse. */
+    private static final int HISTORY_POINTS = 64;
+    private static final int GMMP_USE_DISPLAY_POINTS = 1;
+    private volatile boolean history;
+    private volatile int historyEpoch;   // bumped by pointerHistory; any thread
+    private int historySeen;             // loop/poll thread
+    private MemorySegment movePointIn;   // loop/poll thread
+    private MemorySegment movePoints;    // loop/poll thread
+    private boolean historyStarted;      // loop/poll thread, as are the three below: the point reported last
+    private int lastPathX;
+    private int lastPathY;
+    private int lastPathTime;
 
     @Override
     public String name() {
@@ -213,12 +233,17 @@ public final class WindowsInputBackend implements InputBackend {
             getWindowThreadProcessId = dc(linker, user32, "GetWindowThreadProcessId",
                     FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
             getCurrentThreadId = dc(linker, kernel32, "GetCurrentThreadId", FunctionDescriptor.of(JAVA_INT));
+            getTickCount = dc(linker, kernel32, "GetTickCount", FunctionDescriptor.of(JAVA_INT));
+            getMouseMovePointsEx = dc(linker, user32, "GetMouseMovePointsEx",
+                    FunctionDescriptor.of(JAVA_INT, JAVA_INT, ADDRESS, ADDRESS, JAVA_INT, JAVA_INT));
             SymbolLookup dwmapi = SymbolLookup.libraryLookup("dwmapi", arena);
             dwmGetWindowAttribute = dc(linker, dwmapi, "DwmGetWindowAttribute",
                     FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, JAVA_INT));
 
             pointBuffer = arena.allocate(POINT);
             clipRect = arena.allocate(16);   // RECT { left, top, right, bottom }
+            movePointIn = arena.allocate(MOUSEMOVEPOINT_BYTES, 8);
+            movePoints = arena.allocate((long) MOUSEMOVEPOINT_BYTES * HISTORY_POINTS, 8);
 
             // RawInput (wheel, raw motion, typed text) is process-scoped, so the hub owns it and fans each
             // report into this instance via acceptRawMouse/acceptChars. Never register RawInput from here.
@@ -355,6 +380,22 @@ public final class WindowsInputBackend implements InputBackend {
     void acceptChars(CharSequence produced) {
         synchronized (charLock) {
             charBuf.append(produced);
+            int over = charBuf.length() - CHAR_BUFFER_LIMIT;
+            if (over > 0) {
+                // The oldest go, as for edges (charsDropped). Never half a surrogate pair at the front.
+                if (Character.isLowSurrogate(charBuf.charAt(over))) {
+                    over++;
+                }
+                charBuf.delete(0, over);
+                charsDropped += over;
+            }
+        }
+    }
+
+    @Override
+    public long charsDropped() {
+        synchronized (charLock) {
+            return charsDropped;
         }
     }
 
@@ -362,6 +403,92 @@ public final class WindowsInputBackend implements InputBackend {
     void acceptTouchpad(List<TouchpadContact> contacts) {
         touchpadNanos = System.nanoTime();
         touchpad = contacts;
+    }
+
+    // ---- Pointer history --------------------------------------------------
+
+    @Override
+    public void pointerHistory(boolean on) {
+        history = on;
+        historyEpoch++;   // so the next drain starts history afresh rather than from a point reported long ago
+    }
+
+    /**
+     * The points {@code GetMouseMovePointsEx} holds between the one reported last and the cursor now, oldest first,
+     * the cursor's own point excluded (the poll reports it). The system keeps 64; a longer gap loses the oldest. Points
+     * come in display coordinates, where a monitor left of or above the primary reads as a large positive number.
+     * Nothing for a background run's window, nothing under a {@code RAW} lock, and nothing on the first call, which
+     * only marks where history starts.
+     */
+    @Override
+    public List<PointerSample> drainPointerPath() {
+        int epoch = historyEpoch;
+        if (epoch != historySeen) {
+            historySeen = epoch;
+            historyStarted = false;
+        }
+        if (!history) {
+            return List.of();
+        }
+        if (unattended || pinnedClient != NO_PIN || getMouseMovePointsEx == null) {
+            return List.of();
+        }
+        try {
+            if ((int) getCursorPos.invokeExact(pointBuffer) == 0) {
+                return List.of();
+            }
+            movePointIn.fill((byte) 0);
+            movePointIn.set(JAVA_INT, 0, pointBuffer.get(JAVA_INT, 0) & 0xFFFF);
+            movePointIn.set(JAVA_INT, 4, pointBuffer.get(JAVA_INT, 4) & 0xFFFF);
+            int n = (int) getMouseMovePointsEx.invokeExact(MOUSEMOVEPOINT_BYTES, movePointIn, movePoints,
+                    HISTORY_POINTS, GMMP_USE_DISPLAY_POINTS);
+            if (n <= 0) {
+                return List.of();   // not in the history (a warp, say): nothing to add to the poll
+            }
+            List<PointerSample> path = List.of();
+            if (historyStarted) {
+                int end = n;   // the first point already reported, newest first; all of them if it has gone
+                for (int i = 0; i < n; i++) {
+                    if (pathX(i) == lastPathX && pathY(i) == lastPathY && pathTime(i) == lastPathTime) {
+                        end = i;
+                        break;
+                    }
+                }
+                if (end > 1) {
+                    int tick = (int) getTickCount.invokeExact();
+                    long now = System.nanoTime();
+                    path = new java.util.ArrayList<>(end - 1);
+                    for (int i = end - 1; i >= 1; i--) {
+                        long agoMillis = Integer.toUnsignedLong(tick - pathTime(i));
+                        path.add(new PointerSample(pathX(i), pathY(i), now - agoMillis * 1_000_000L));
+                    }
+                }
+            }
+            historyStarted = true;
+            lastPathX = pathX(0);
+            lastPathY = pathY(0);
+            lastPathTime = pathTime(0);
+            return path;
+        } catch (Throwable t) {
+            return List.of();   // history is a refinement of the poll: without it, the poll still says where
+        }
+    }
+
+    private int pathX(int i) {
+        return displayCoordinate(movePoints.get(JAVA_INT, (long) i * MOUSEMOVEPOINT_BYTES));
+    }
+
+    private int pathY(int i) {
+        return displayCoordinate(movePoints.get(JAVA_INT, (long) i * MOUSEMOVEPOINT_BYTES + 4));
+    }
+
+    private int pathTime(int i) {
+        return movePoints.get(JAVA_INT, (long) i * MOUSEMOVEPOINT_BYTES + 8);
+    }
+
+    /** A display-point coordinate as a screen one: 16 bits, so a monitor at negative coordinates wraps. */
+    private static int displayCoordinate(int v) {
+        return v > 32767 ? v - 65536 : v;
     }
 
     // ---- Polling ----------------------------------------------------------

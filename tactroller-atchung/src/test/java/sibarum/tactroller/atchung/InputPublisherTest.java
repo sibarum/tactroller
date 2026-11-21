@@ -10,6 +10,7 @@ import sibarum.tactroller.api.Key;
 import sibarum.tactroller.api.Modifier;
 import sibarum.tactroller.api.MouseButton;
 import sibarum.tactroller.api.PointerDelta;
+import sibarum.tactroller.api.PointerSample;
 import sibarum.tactroller.api.ScrollDelta;
 import sibarum.tactroller.api.TouchpadContact;
 
@@ -199,6 +200,32 @@ class InputPublisherTest {
                 "a drag that leaves the window must keep being a drag");
     }
 
+
+    /**
+     * Pointer history: each point passed through is a move of its own, in its place among the edges by time, and the
+     * deltas add up to the frame's motion. A press in the middle of a stroke lands between the points before it and
+     * the points after it.
+     */
+    @Test
+    void aPathGoesOutPointByPointAroundTheEdgesInTimeOrder() {
+        Atchung bus = Atchung.create();
+        InputPublisher pub = new InputPublisher(bus);
+        List<InputEvent> got = new ArrayList<>();
+        bus.subscribe(pub.events(), got::add);
+
+        // From (10,10) last frame to (40,10) now, through (20,10) at t=5 and (30,10) at t=15; pressed at t=10.
+        List<PointerSample> path = List.of(new PointerSample(20, 10, 5L), new PointerSample(30, 10, 15L));
+        InputFrame f = new InputFrame(Set.of(), Set.of(), Set.of(), Set.of(MouseButton.LEFT), Set.of(MouseButton.LEFT),
+                Set.of(), Set.of(), 40, 10, new PointerDelta(30, 0), ScrollDelta.ZERO, true, 20L, new int[0], true,
+                List.of(), List.of(InputEdge.button(MouseButton.LEFT, true, 25, 10, 10L)), true, path);
+        pub.publish(f);
+
+        assertEquals(List.of(
+                new InputEvent.PointerMoved(20, 10, 10, 0, 5L),
+                new InputEvent.ButtonPressed(MouseButton.LEFT, 25, 10, 10L),
+                new InputEvent.PointerMoved(30, 10, 10, 0, 15L),
+                new InputEvent.PointerMoved(40, 10, 10, 0, 20L)), got);
+    }
     /** A frame over a resize grip the window draws: over the window, but a press there is the window manager's. */
     private static InputFrame overGrip(Set<MouseButton> heldBtn, Set<MouseButton> pressedBtn,
                                        Set<MouseButton> releasedBtn, PointerDelta motion, ScrollDelta scroll) {

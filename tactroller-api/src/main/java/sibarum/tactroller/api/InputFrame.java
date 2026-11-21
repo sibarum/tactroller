@@ -25,6 +25,10 @@ import java.util.Set;
  * <p>{@link #touchpadContacts()} are the fingers on the touchpad at snapshot time (empty when the surface is clear
  * or the backend reads no touchpad). Feed frames to a {@link TouchpadGesture} for pinches, pans and taps.
  *
+ * <p>{@link #pointerPath()} are the positions the pointer passed through since the previous snapshot, oldest first and
+ * not counting {@link #pointerX()}/{@link #pointerY()} itself, when pointer history is on
+ * ({@link Tactroller#pointerHistory(boolean)}); empty otherwise, and always empty while the pointer is locked.
+ *
  * <p>{@link #edges()} are every key and button press and release since the previous snapshot, in the order they
  * happened, each with its own time and (for a button) pointer position. This is the lossless view: a click that began
  * and ended inside the frame is a press and a release here, and two such clicks are four edges. The edge <em>sets</em>
@@ -55,7 +59,8 @@ public record InputFrame(
         boolean pointerTarget,
         List<TouchpadContact> touchpadContacts,
         List<InputEdge> edges,
-        boolean pressTarget) {
+        boolean pressTarget,
+        List<PointerSample> pointerPath) {
 
     public InputFrame {
         // A press can only be this window's where the pointer is.
@@ -70,6 +75,18 @@ public record InputFrame(
         releasedButtons = Set.copyOf(releasedButtons);
         modifiers = Set.copyOf(modifiers);
         typedChars = typedChars == null || typedChars.length == 0 ? InputBackend.NO_CHARS : typedChars.clone();
+        pointerPath = pointerPath == null ? List.of() : List.copyOf(pointerPath);
+    }
+
+    /** A frame with no {@link #pointerPath()}: what every frame was before pointer history, and still is without it. */
+    public InputFrame(Set<Key> heldKeys, Set<Key> pressedKeys, Set<Key> releasedKeys, Set<MouseButton> heldButtons,
+            Set<MouseButton> pressedButtons, Set<MouseButton> releasedButtons, Set<Modifier> modifiers, int pointerX,
+            int pointerY, PointerDelta motion, ScrollDelta scroll, boolean focused, long timestampNanos,
+            int[] typedChars, boolean pointerTarget, List<TouchpadContact> touchpadContacts, List<InputEdge> edges,
+            boolean pressTarget) {
+        this(heldKeys, pressedKeys, releasedKeys, heldButtons, pressedButtons, releasedButtons, modifiers, pointerX,
+                pointerY, motion, scroll, focused, timestampNanos, typedChars, pointerTarget, touchpadContacts, edges,
+                pressTarget, List.of());
     }
 
     /** {@link #pointerTarget()} and {@link #pressTarget()} as the one answer the backend gave. */

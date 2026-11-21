@@ -363,6 +363,12 @@ public final class LinuxInputBackend implements InputBackend {
     }
 
     @Override
+    public long charsDropped() {
+        X11WindowEvents events = windowEvents;
+        return events == null ? 0L : events.charsDropped();
+    }
+
+    @Override
     public void close() {
         detach();
         try {

@@ -283,6 +283,38 @@ public interface InputBackend extends AutoCloseable {
         return NO_CHARS;
     }
 
+    /**
+     * Keep the positions the pointer passes through between two polls, for {@link #drainPointerPath()}. Off by
+     * default: most consumers want where the pointer is once a frame, and history costs a system call a poll. Any
+     * thread. A backend that cannot keep history ignores it.
+     */
+    default void pointerHistory(boolean on) {
+    }
+
+    /**
+     * The positions the pointer passed through since the last call, in screen pixels, oldest first, ending before
+     * the position the next {@link #pollPointer()} reports. Empty with history off, on the first call after it is
+     * switched on (which only sets where history starts), and from a backend that keeps none. Loop/poll thread; call
+     * it just before {@link #pollPointer()}.
+     */
+    default List<PointerSample> drainPointerPath() {
+        return List.of();
+    }
+
+    /** The most typed UTF-16 units a backend keeps between drains: some minutes of fast typing. */
+    int CHAR_BUFFER_LIMIT = 4096;
+
+    /**
+     * How many typed UTF-16 units this backend has dropped since it was made, because more than
+     * {@link #CHAR_BUFFER_LIMIT} were waiting between two drains. Nothing obliges anyone to drain, and the text path
+     * hears the whole desktop, so a backend nobody reads text from would otherwise hold every keystroke typed anywhere
+     * for as long as it lives. The oldest go first. A count above zero on a backend that <em>is</em> drained means its
+     * loop stopped through some minutes of typing, and is worth reporting loudly. Defaults to 0.
+     */
+    default long charsDropped() {
+        return 0L;
+    }
+
     // ---- Key and button edges ----------------------------------------------
 
     /**

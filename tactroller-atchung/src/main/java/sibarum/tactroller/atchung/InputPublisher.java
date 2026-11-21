@@ -11,6 +11,7 @@ import sibarum.tactroller.api.InputFrame;
 import sibarum.tactroller.api.Key;
 import sibarum.tactroller.api.MouseButton;
 import sibarum.tactroller.api.PointerDelta;
+import sibarum.tactroller.api.PointerSample;
 import sibarum.tactroller.api.PointerState;
 import sibarum.tactroller.api.ScrollDelta;
 import sibarum.tactroller.api.TouchpadContact;
@@ -105,6 +106,11 @@ public final class InputPublisher {
     private final EdgeGates edgeGates = new EdgeGates();
     /** The touchpad contacts last published -- what a consumer currently believes is on the surface. */
     private List<TouchpadContact> publishedTouchpad = List.of();
+    /** This frame's pointer path, how far through it {@link #pathUntil} has published, and where the last point was. */
+    private List<PointerSample> path = List.of();
+    private int pathAt;
+    private int pathX;
+    private int pathY;
 
     public InputPublisher(Atchung bus) {
         this(bus, "tactroller.input");
@@ -141,9 +147,18 @@ public final class InputPublisher {
         // Presses only where the press is the window's: not over another window, and not over a resize grip, whose
         // press the window manager takes to start a resize.
         edgeGates.positional = f.pressTarget();
+        // With pointer history on, the points the pointer passed through go out as moves of their own, each in its
+        // place among the edges by time, so a stroke begun by a press starts where the press was and not at the
+        // frame's last point. Without it the path is empty and the frame's one move goes out below, as it always has.
+        path = f.pointerPath();
+        pathAt = 0;
+        pathX = f.pointerX() - f.motion().dx();
+        pathY = f.pointerY() - f.motion().dy();
         for (InputEdge e : f.edges()) {
+            pathUntil(e.timestampNanos(), positional);
             e.to(edgeGates);
         }
+        pathUntil(Long.MAX_VALUE, positional);
 
         if (positional) {
             ScrollDelta scroll = f.scroll();
@@ -172,7 +187,7 @@ public final class InputPublisher {
         // it overshoots, and then the whole frozen excursion arrives at once as the release's delta: the thing
         // being dragged sits still and then jumps. Owning the release without owning the motion fixed half a
         // gesture and made the other half worse.
-        PointerDelta motion = f.motion();
+        PointerDelta motion = pathAt == 0 ? f.motion() : new PointerDelta(f.pointerX() - pathX, f.pointerY() - pathY);
         if ((positional || !heldSincePress.isEmpty()) && !motion.isZero()) {
             emit(POINTER, new InputEvent.PointerMoved(
                     f.pointerX(), f.pointerY(), motion.dx(), motion.dy(), ts));
@@ -206,6 +221,25 @@ public final class InputPublisher {
             } finally {
                 Cause.exit(previous);
             }
+        }
+    }
+
+    /**
+     * Publish the frame's path points up to {@code until}, each a move from the last, under the same gate as the
+     * frame's motion: the window under the pointer, or the one holding a press. A point not published still moves
+     * where the next delta starts from, so the deltas published add up to what was travelled while it was this
+     * window's to hear.
+     */
+    private void pathUntil(long until, boolean positional) {
+        while (pathAt < path.size() && path.get(pathAt).timestampNanos() <= until) {
+            PointerSample s = path.get(pathAt++);
+            int dx = s.x() - pathX;
+            int dy = s.y() - pathY;
+            if ((dx != 0 || dy != 0) && (positional || !heldSincePress.isEmpty())) {
+                emit(POINTER, new InputEvent.PointerMoved(s.x(), s.y(), dx, dy, s.timestampNanos()));
+            }
+            pathX = s.x();
+            pathY = s.y();
         }
     }
 

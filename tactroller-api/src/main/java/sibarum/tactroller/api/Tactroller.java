@@ -86,6 +86,7 @@ public final class Tactroller implements AutoCloseable {
     private volatile boolean closed;
     private volatile CoordinateSpace coordinateSpace = CoordinateSpace.SCREEN;
     private volatile boolean focusGated = true;
+    private volatile boolean pointerHistory;
 
     // Baseline for the unlocked pollPointerDelta() path (independent of the event loop).
     private boolean pollDeltaPrimed;
@@ -100,6 +101,11 @@ public final class Tactroller implements AutoCloseable {
 
     private Tactroller(InputBackend backend) {
         this.backend = backend;
+    }
+
+    /** Over a backend already initialised: for this package's tests, which bring their own. */
+    static Tactroller over(InputBackend backend) {
+        return new Tactroller(backend);
     }
 
     /**
@@ -157,6 +163,11 @@ public final class Tactroller implements AutoCloseable {
     /** @return the currently active keyboard modifiers. */
     public Set<Modifier> modifiers() throws BackendException {
         return Modifier.from(backend.pollKeys());
+    }
+
+    /** {@link InputBackend#charsDropped()}: typed units the backend dropped because nobody drained them in time. */
+    public long charsDropped() {
+        return backend.charsDropped();
     }
 
     /** @return the attached window's content scale (1.0 at 100% DPI, 1.5 at 150%); 1.0 if detached. */
@@ -233,11 +244,16 @@ public final class Tactroller implements AutoCloseable {
         // Drained before the poll, so every queued edge happened before the state read below: the poll can be
         // ahead of the queue (EdgeLedger settles that), never behind it, which would read as a click that never was.
         List<InputEdge> queued = backend.drainEdges();
+        // The path too, so every point in it came before the position read below.
+        CoordinateSpace space = coordinateSpace;
+        List<PointerSample> path = pointerPath(space);
+        if (!snapPrimed) {
+            path = List.of();   // the first sample has nothing before it; the drain only marked where history starts
+        }
         PointerState p = backend.pollPointer();
         Set<Key> keys = backend.pollKeys();
         List<TouchpadContact> touchpad = backend.pollTouchpad();
         Set<MouseButton> buttons = p.buttons();
-        CoordinateSpace space = coordinateSpace;
         int[] xy = project(p.x(), p.y(), space);
         long now = System.nanoTime();
 
@@ -258,7 +274,8 @@ public final class Tactroller implements AutoCloseable {
                 keys, sets.pressedKeys, sets.releasedKeys,
                 buttons, sets.pressedButtons, sets.releasedButtons,
                 Modifier.from(keys),
-                xy[0], xy[1], motion, scroll, focused, now, chars, target.over(), touchpad, edges, target.presses());
+                xy[0], xy[1], motion, scroll, focused, now, chars, target.over(), touchpad, edges, target.presses(),
+                path);
 
         // How much actually happened this frame. A frame loop that is busy with nothing to do and a frame
         // loop drowning in edges look identical from the outside and are opposite problems; this is the line
@@ -350,6 +367,42 @@ public final class Tactroller implements AutoCloseable {
 
     public CoordinateSpace coordinateSpace() {
         return coordinateSpace;
+    }
+
+    /**
+     * Keep the positions the pointer passes through between two samples, and report them: as
+     * {@link InputFrame#pointerPath()} from {@link #snapshot()}, and as one {@link InputEvent.PointerMoved} each, ahead
+     * of the sample's own, from the event loop. Off by default, because a sample a frame is what nearly everything
+     * wants and history is a system call a sample; on for a consumer that wants every point (a drawing app's stroke).
+     * The first sample after switching it on starts the history and reports none. Any thread.
+     */
+    public void pointerHistory(boolean on) {
+        if (pointerHistory != on) {
+            pointerHistory = on;
+            backend.pointerHistory(on);
+        }
+    }
+
+    /** Whether {@link #pointerHistory(boolean)} is on. */
+    public boolean pointerHistory() {
+        return pointerHistory;
+    }
+
+    /** The path since the last sample, projected into {@code space}; empty without history or while locked. */
+    private List<PointerSample> pointerPath(CoordinateSpace space) throws BackendException {
+        if (!pointerHistory || backend.isPointerLocked()) {
+            return List.of();
+        }
+        List<PointerSample> screen = backend.drainPointerPath();
+        if (screen.isEmpty()) {
+            return List.of();
+        }
+        List<PointerSample> out = new java.util.ArrayList<>(screen.size());
+        for (PointerSample s : screen) {
+            int[] p = project(s.x(), s.y(), space);
+            out.add(new PointerSample(p[0], p[1], s.timestampNanos()));
+        }
+        return out;
     }
 
     /**
@@ -527,6 +580,7 @@ public final class Tactroller implements AutoCloseable {
                 ScrollDelta scroll = backend.drainScroll();
                 int[] chars = backend.drainChars();
                 List<InputEdge> queued = backend.drainEdges();   // before the poll, as in takeSnapshot
+                List<PointerSample> path = pointerPath(coordinateSpace);   // likewise
                 PointerState pointer = backend.pollPointer();
                 Set<Key> keys = backend.pollKeys();
                 List<TouchpadContact> touchpad = backend.pollTouchpad();
@@ -547,6 +601,16 @@ public final class Tactroller implements AutoCloseable {
                 }
 
                 if (!gated && primed) {
+                    // The points passed through first, each a move from the one before, so the deltas still add
+                    // up to the sample's.
+                    for (PointerSample s : path) {
+                        if (s.x() != prevX || s.y() != prevY) {
+                            dispatch(new InputEvent.PointerMoved(s.x(), s.y(), s.x() - prevX, s.y() - prevY,
+                                    s.timestampNanos()));
+                            prevX = s.x();
+                            prevY = s.y();
+                        }
+                    }
                     emitMotion(prevX, prevY, xy, pointer, relMotion, now);
                     emitScroll(scroll, xy, now);
                     for (InputEdge e : edges) {

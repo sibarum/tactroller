@@ -1,6 +1,7 @@
 package sibarum.tactroller.linux;
 
 import sibarum.tactroller.api.BackendException;
+import sibarum.tactroller.api.InputBackend;
 import sibarum.tactroller.api.InputEdge;
 import sibarum.tactroller.api.Key;
 import sibarum.tactroller.api.MouseButton;
@@ -289,6 +290,14 @@ final class X11WindowEvents implements AutoCloseable {
 
     private final Object lock = new Object();
     private final StringBuilder chars = new StringBuilder();
+    private long charsDropped;   // under lock
+
+    /** Typed units dropped because more than {@link InputBackend#CHAR_BUFFER_LIMIT} waited between drains. */
+    long charsDropped() {
+        synchronized (lock) {
+            return charsDropped;
+        }
+    }
     private double scrollX;
     private double scrollY;
     /** Key and button edges since the last {@link #drainEdges}, oldest first. */
@@ -608,6 +617,15 @@ final class X11WindowEvents implements AutoCloseable {
                 synchronized (lock) {
                     for (int cp : typed) {
                         chars.appendCodePoint(cp);
+                    }
+                    int over = chars.length() - InputBackend.CHAR_BUFFER_LIMIT;
+                    if (over > 0) {
+                        // The oldest go, never half a surrogate pair (InputBackend.charsDropped).
+                        if (Character.isLowSurrogate(chars.charAt(over))) {
+                            over++;
+                        }
+                        chars.delete(0, over);
+                        charsDropped += over;
                     }
                 }
             }
