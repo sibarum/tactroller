@@ -495,6 +495,7 @@ public final class WindowsInputBackend implements InputBackend {
 
     @Override
     public PointerState pollPointer() throws BackendException {
+        followCloak();
         if (unattended) {
             return STILL_POINTER;
         }
@@ -834,6 +835,7 @@ public final class WindowsInputBackend implements InputBackend {
         }
         attachedHwnd = window.handle();
         unattended = cloakedByItsApplication(window.handle());
+        cloakWatch.attach(window.handle(), unattended, System.nanoTime());
         WindowsRawInputHub.reconsider();   // a window nobody can reach may be the last reason to listen
     }
 
@@ -846,8 +848,35 @@ public final class WindowsInputBackend implements InputBackend {
         }
         attachedHwnd = 0L;
         unattended = false;
+        cloakWatch.detach();
         WindowsRawInputHub.reconsider();
     }
+
+    /**
+     * The cloak read again as it changes, from the poll (vexelray-gui docs/plans/check-in.md step 2): a background run
+     * the person checks in to is uncloaked, and from the next tenth of a second the real devices reach it; checked out,
+     * they stop. Leaving unattended is the moment the person's cursor is first reported; the pointer was reported still,
+     * so the first real position arrives as one move to where the cursor is. Unrun on a desk as of 2026-11-20: an agent
+     * may not uncloak a window.
+     */
+    private void followCloak() {
+        if (attachedHwnd == 0L) {
+            return;
+        }
+        boolean now = cloakWatch.unattended(System.nanoTime());
+        if (now != unattended) {
+            unattended = now;
+            WindowsRawInputHub.reconsider();
+        }
+    }
+
+    private final CloakWatch cloakWatch = new CloakWatch(hwnd -> {
+        try {
+            return cloakedByItsApplication(hwnd);
+        } catch (BackendException e) {
+            return unattended;     // a failed ask changes nothing
+        }
+    });
 
     /**
      * Whether anyone at the desk could reach this backend's window, so the real devices have something to say to it
