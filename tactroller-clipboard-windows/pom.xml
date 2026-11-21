@@ -13,13 +13,19 @@
     <artifactId>tactroller-clipboard-windows</artifactId>
 
     <name>Tactroller Clipboard :: windows</name>
-    <description>The Windows clipboard: user32 and kernel32 through Panama, CF_UNICODETEXT. A ClipboardBackend found
+    <description>The Windows clipboard: user32 and kernel32 through Panama, CF_UNICODETEXT and CF_HTML. A ClipboardBackend found
         through ServiceLoader; tactroller-clipboard's OS-activated profile adds it.</description>
 
     <dependencies>
         <dependency>
             <groupId>sibarum.tactroller</groupId>
             <artifactId>tactroller-clipboard-api</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <version>5.11.4</version>
+            <scope>test</scope>
         </dependency>
     </dependencies>
 </project>

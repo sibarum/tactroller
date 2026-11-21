@@ -12,6 +12,7 @@ import java.lang.invoke.MethodHandle;
 import java.util.Optional;
 
 import static java.lang.foreign.ValueLayout.ADDRESS;
+import static java.lang.foreign.ValueLayout.JAVA_BYTE;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static java.lang.foreign.ValueLayout.JAVA_LONG;
 import static java.lang.foreign.ValueLayout.JAVA_SHORT;
@@ -21,7 +22,8 @@ import static java.lang.foreign.ValueLayout.JAVA_SHORT;
  *
  * <p>Text is exchanged as {@code CF_UNICODETEXT} (UTF-16LE) through a moveable global memory block:
  * reads {@code GlobalLock} the handle from {@code GetClipboardData}; writes {@code GlobalAlloc} a
- * block, fill it, and hand ownership to the system via {@code SetClipboardData}.
+ * block, fill it, and hand ownership to the system via {@code SetClipboardData}. HTML rides beside it as the
+ * registered {@code "HTML Format"} (CF_HTML, {@link CfHtml}), written in the same open.
  */
 public final class WindowsClipboardBackend implements ClipboardBackend {
 
@@ -40,6 +42,8 @@ public final class WindowsClipboardBackend implements ClipboardBackend {
     private MethodHandle globalLock;
     private MethodHandle globalUnlock;
     private MethodHandle globalSize;
+    /** The registered id of {@code "HTML Format"}, or 0 when it could not be registered. */
+    private int htmlFormat;
 
     @Override
     public String name() {
@@ -65,6 +69,18 @@ public final class WindowsClipboardBackend implements ClipboardBackend {
             globalLock = dc(linker, kernel32, "GlobalLock", FunctionDescriptor.of(ADDRESS, ADDRESS));
             globalUnlock = dc(linker, kernel32, "GlobalUnlock", FunctionDescriptor.of(JAVA_INT, ADDRESS));
             globalSize = dc(linker, kernel32, "GlobalSize", FunctionDescriptor.of(JAVA_LONG, ADDRESS));
+            MethodHandle register = dc(linker, user32, "RegisterClipboardFormatW",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS));
+            try (Arena temp = Arena.ofConfined()) {
+                String name = "HTML Format";
+                MemorySegment wide = temp.allocate((name.length() + 1L) * 2L);
+                for (int i = 0; i < name.length(); i++) {
+                    wide.set(JAVA_SHORT, i * 2L, (short) name.charAt(i));
+                }
+                htmlFormat = (int) register.invokeExact(wide);
+            } catch (Throwable t) {
+                htmlFormat = 0;   // text still works; HTML is then neither written nor read
+            }
         } catch (RuntimeException e) {
             throw new ClipboardException("Failed to bind Windows clipboard libraries", e);
         }
@@ -119,8 +135,17 @@ public final class WindowsClipboardBackend implements ClipboardBackend {
     }
 
     @Override
-    @SuppressWarnings("restricted")
     public void setText(String text) throws ClipboardException {
+        setFormats(text, null);
+    }
+
+    /**
+     * {@code CF_UNICODETEXT} always and {@code "HTML Format"} when {@code html} is given, in one open: a reader never
+     * sees the text of one copy beside the HTML of another.
+     */
+    @Override
+    @SuppressWarnings("restricted")
+    public void setFormats(String text, String html) throws ClipboardException {
         open();
         try {
             int emptied = (int) emptyClipboard.invokeExact();
@@ -128,30 +153,88 @@ public final class WindowsClipboardBackend implements ClipboardBackend {
                 throw new ClipboardException("EmptyClipboard failed");
             }
             long bytes = (text.length() + 1L) * 2L;
-            MemorySegment hMem = (MemorySegment) globalAlloc.invokeExact(GMEM_MOVEABLE, bytes);
-            if (hMem.equals(MemorySegment.NULL)) {
-                throw new ClipboardException("GlobalAlloc failed");
-            }
-            MemorySegment ptr = (MemorySegment) globalLock.invokeExact(hMem);
-            if (ptr.equals(MemorySegment.NULL)) {
-                throw new ClipboardException("GlobalLock failed");
-            }
-            MemorySegment dst = MemorySegment.ofAddress(ptr.address()).reinterpret(bytes);
+            MemorySegment dst = block(bytes);
             for (int i = 0; i < text.length(); i++) {
                 dst.set(JAVA_SHORT, i * 2L, (short) text.charAt(i));
             }
             dst.set(JAVA_SHORT, text.length() * 2L, (short) 0);
-            int ignored = (int) globalUnlock.invokeExact(hMem);
-
-            // On success the system owns hMem; do not free it.
-            MemorySegment result = (MemorySegment) setClipboardData.invokeExact(CF_UNICODETEXT, hMem);
-            if (result.equals(MemorySegment.NULL)) {
-                throw new ClipboardException("SetClipboardData failed");
+            put(CF_UNICODETEXT);
+            if (html != null && htmlFormat != 0) {
+                byte[] payload = CfHtml.encode(html);
+                MemorySegment h = block(payload.length + 1L);
+                MemorySegment.copy(MemorySegment.ofArray(payload), 0, h, 0, payload.length);
+                h.set(JAVA_BYTE, payload.length, (byte) 0);
+                put(htmlFormat);
             }
         } catch (ClipboardException e) {
             throw e;
         } catch (Throwable t) {
             throw new ClipboardException("Failed to write clipboard text", t);
+        } finally {
+            closeQuietly();
+        }
+    }
+
+    /** The block being filled: allocated and locked by {@link #block}, unlocked and handed over by {@link #put}. */
+    private MemorySegment filling;
+
+    /** A moveable global block of {@code bytes}, locked, to fill and then {@link #put}. */
+    @SuppressWarnings("restricted")
+    private MemorySegment block(long bytes) throws Throwable {
+        MemorySegment hMem = (MemorySegment) globalAlloc.invokeExact(GMEM_MOVEABLE, bytes);
+        if (hMem.equals(MemorySegment.NULL)) {
+            throw new ClipboardException("GlobalAlloc failed");
+        }
+        MemorySegment ptr = (MemorySegment) globalLock.invokeExact(hMem);
+        if (ptr.equals(MemorySegment.NULL)) {
+            throw new ClipboardException("GlobalLock failed");
+        }
+        filling = hMem;
+        return MemorySegment.ofAddress(ptr.address()).reinterpret(bytes);
+    }
+
+    /** Unlock the block {@link #block} made and give it to the clipboard as {@code format}. */
+    private void put(int format) throws Throwable {
+        MemorySegment hMem = filling;
+        filling = null;
+        int ignored = (int) globalUnlock.invokeExact(hMem);
+        // On success the system owns hMem; do not free it.
+        MemorySegment result = (MemorySegment) setClipboardData.invokeExact(format, hMem);
+        if (result.equals(MemorySegment.NULL)) {
+            throw new ClipboardException("SetClipboardData failed");
+        }
+    }
+
+    /** The copied fragment of the clipboard's {@code "HTML Format"}, when it has one. */
+    @Override
+    @SuppressWarnings("restricted")
+    public Optional<String> getHtml() throws ClipboardException {
+        try {
+            if (htmlFormat == 0 || (int) isClipboardFormatAvailable.invokeExact(htmlFormat) == 0) {
+                return Optional.empty();
+            }
+        } catch (Throwable t) {
+            throw new ClipboardException("IsClipboardFormatAvailable failed", t);
+        }
+        open();
+        try {
+            MemorySegment handle = (MemorySegment) getClipboardData.invokeExact(htmlFormat);
+            if (handle.equals(MemorySegment.NULL)) {
+                return Optional.empty();
+            }
+            MemorySegment ptr = (MemorySegment) globalLock.invokeExact(handle);
+            if (ptr.equals(MemorySegment.NULL)) {
+                return Optional.empty();
+            }
+            try {
+                long bytes = (long) globalSize.invokeExact(handle);
+                byte[] payload = MemorySegment.ofAddress(ptr.address()).reinterpret(bytes).toArray(JAVA_BYTE);
+                return Optional.of(CfHtml.fragment(payload));
+            } finally {
+                int ignored = (int) globalUnlock.invokeExact(handle);
+            }
+        } catch (Throwable t) {
+            throw new ClipboardException("Failed to read the clipboard's HTML", t);
         } finally {
             closeQuietly();
         }

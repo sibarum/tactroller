@@ -40,7 +40,7 @@ import static java.lang.foreign.ValueLayout.JAVA_SHORT;
  *
  * <p>Text is offered as {@code UTF8_STRING} (and {@code TEXT}), with Latin-1 {@code STRING} for old clients; it is
  * asked for as {@code UTF8_STRING}, then {@code STRING}. Large selections arrive {@code INCR}ementally and are put
- * back together here.
+ * back together here. HTML is offered and asked for as {@code text/html}, beside the text, when a copy carries it.
  */
 public final class X11ClipboardBackend implements ClipboardBackend {
 
@@ -153,6 +153,7 @@ public final class X11ClipboardBackend implements ClipboardBackend {
     private long targetsAtom;
     private long incrAtom;
     private long propertyAtom;
+    private long htmlAtom;
     private int[] wakePipe;
     private Thread thread;
     private volatile boolean stopping;
@@ -161,6 +162,8 @@ public final class X11ClipboardBackend implements ClipboardBackend {
 
     /** What this client is offering while it owns the selection; pump thread only. Null when it owns nothing. */
     private String owned;
+    /** The HTML offered beside {@link #owned}, or null for text alone; pump thread only. */
+    private String ownedHtml;
 
     /** The paste in progress; pump thread only. */
     private CompletableFuture<Optional<String>> pending;
@@ -224,6 +227,7 @@ public final class X11ClipboardBackend implements ClipboardBackend {
             targetsAtom = atom("TARGETS");
             incrAtom = atom("INCR");
             propertyAtom = atom("TACTROLLER_CLIPBOARD");
+            htmlAtom = atom("text/html");
             int ignored2 = (int) xFlush.invokeExact(display);
             wakePipe = pipe();
         } catch (ClipboardException e) {
@@ -261,8 +265,18 @@ public final class X11ClipboardBackend implements ClipboardBackend {
 
     @Override
     public Optional<String> getText() throws ClipboardException {
+        return paste(false);
+    }
+
+    /** The owner's {@code text/html}, when it offers one: a browser, an office suite, another of these. */
+    @Override
+    public Optional<String> getHtml() throws ClipboardException {
+        return paste(true);
+    }
+
+    private Optional<String> paste(boolean html) throws ClipboardException {
         CompletableFuture<Optional<String>> answer = new CompletableFuture<>();
-        submit(() -> startPaste(answer));
+        submit(() -> startPaste(answer, html));
         try {
             return answer.get(PASTE_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {
@@ -281,14 +295,22 @@ public final class X11ClipboardBackend implements ClipboardBackend {
 
     @Override
     public void setText(String text) throws ClipboardException {
+        setFormats(text, null);
+    }
+
+    /** Own the selection with {@code text}, and offer {@code text/html} beside it when {@code html} is given. */
+    @Override
+    public void setFormats(String text, String html) throws ClipboardException {
         CompletableFuture<Boolean> done = new CompletableFuture<>();
         submit(() -> {
             try {
                 owned = text;
+                ownedHtml = html;
                 int ignored = (int) xSetSelectionOwner.invokeExact(display, clipboardAtom, window, CurrentTime);
                 boolean ours = (long) xGetSelectionOwner.invokeExact(display, clipboardAtom) == window;
                 if (!ours) {
                     owned = null;
+                    ownedHtml = null;
                 }
                 done.complete(ours);
             } catch (Throwable t) {
@@ -356,6 +378,7 @@ public final class X11ClipboardBackend implements ClipboardBackend {
             answer(e);
         } else if (type == SelectionClear) {
             owned = null;   // someone else copied
+            ownedHtml = null;
         } else if (type == SelectionNotify) {
             received(e);
         } else if (type == PropertyNotify && incr != null
@@ -365,10 +388,10 @@ public final class X11ClipboardBackend implements ClipboardBackend {
         }
     }
 
-    /** Ask the owner for the selection, or answer at once when the owner is us. */
-    private void startPaste(CompletableFuture<Optional<String>> answer) {
+    /** Ask the owner for the selection, as text or as HTML, or answer at once when the owner is us. */
+    private void startPaste(CompletableFuture<Optional<String>> answer, boolean html) {
         if (owned != null) {
-            answer.complete(Optional.of(owned));
+            answer.complete(Optional.ofNullable(html ? ownedHtml : owned));
             return;
         }
         if (pending != null) {
@@ -376,7 +399,7 @@ public final class X11ClipboardBackend implements ClipboardBackend {
         }
         pending = answer;
         incr = null;
-        convert(utf8Atom);
+        convert(html ? htmlAtom : utf8Atom);
     }
 
     private void convert(long target) {
@@ -426,6 +449,17 @@ public final class X11ClipboardBackend implements ClipboardBackend {
     }
 
     private String decode(Property p) {
+        if (pendingTarget == htmlAtom) {
+            // Firefox writes text/html as UTF-16 with a byte-order mark; everyone else as UTF-8.
+            byte[] b = p.bytes;
+            if (b.length >= 2 && (b[0] & 0xFF) == 0xFF && (b[1] & 0xFF) == 0xFE) {
+                return new String(b, 2, b.length - 2, StandardCharsets.UTF_16LE);
+            }
+            if (b.length >= 2 && (b[0] & 0xFF) == 0xFE && (b[1] & 0xFF) == 0xFF) {
+                return new String(b, 2, b.length - 2, StandardCharsets.UTF_16BE);
+            }
+            return new String(b, StandardCharsets.UTF_8);
+        }
         return new String(p.bytes, p.type == XA_STRING ? StandardCharsets.ISO_8859_1 : StandardCharsets.UTF_8);
     }
 
@@ -483,9 +517,17 @@ public final class X11ClipboardBackend implements ClipboardBackend {
         if (owned != null && selection == clipboardAtom) {
             try (Arena temp = Arena.ofConfined()) {
                 if (target == targetsAtom) {
-                    MemorySegment atoms = temp.allocateFrom(JAVA_LONG, targetsAtom, utf8Atom, textAtom, XA_STRING);
+                    MemorySegment atoms = ownedHtml == null
+                            ? temp.allocateFrom(JAVA_LONG, targetsAtom, utf8Atom, textAtom, XA_STRING)
+                            : temp.allocateFrom(JAVA_LONG, targetsAtom, utf8Atom, textAtom, XA_STRING, htmlAtom);
                     int ignored = (int) xChangeProperty.invokeExact(display, requestor, property, XA_ATOM, 32,
-                            PropModeReplace, atoms, 4);
+                            PropModeReplace, atoms, ownedHtml == null ? 4 : 5);
+                    served = true;
+                } else if (target == htmlAtom && ownedHtml != null) {
+                    byte[] bytes = ownedHtml.getBytes(StandardCharsets.UTF_8);
+                    MemorySegment data = temp.allocateFrom(JAVA_BYTE, bytes);
+                    int ignored = (int) xChangeProperty.invokeExact(display, requestor, property, htmlAtom, 8,
+                            PropModeReplace, data, bytes.length);
                     served = true;
                 } else if (target == utf8Atom || target == textAtom || target == XA_STRING) {
                     byte[] bytes = owned.getBytes(target == XA_STRING

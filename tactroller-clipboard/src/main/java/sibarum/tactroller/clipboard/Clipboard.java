@@ -62,6 +62,19 @@ public final class Clipboard implements AutoCloseable {
         backend.setText(Objects.requireNonNull(text, "text"));
     }
 
+    /**
+     * Replace the clipboard contents with {@code text}, and {@code html} beside it when it is not null, in one write.
+     * Where the backend carries text alone (macOS has none yet), the HTML is dropped and the text written.
+     */
+    public void setFormats(String text, String html) throws ClipboardException {
+        backend.setFormats(Objects.requireNonNull(text, "text"), html);
+    }
+
+    /** @return the clipboard's HTML fragment, or empty if it holds none or the backend reads text alone. */
+    public Optional<String> getHtml() throws ClipboardException {
+        return backend.getHtml();
+    }
+
     /** @return whether the clipboard currently holds text. */
     public boolean hasText() throws ClipboardException {
         return backend.hasText();
