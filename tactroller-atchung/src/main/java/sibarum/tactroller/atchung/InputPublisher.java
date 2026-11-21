@@ -13,6 +13,7 @@ import sibarum.tactroller.api.MouseButton;
 import sibarum.tactroller.api.PointerDelta;
 import sibarum.tactroller.api.PointerSample;
 import sibarum.tactroller.api.PointerState;
+import sibarum.tactroller.api.Release;
 import sibarum.tactroller.api.ScrollDelta;
 import sibarum.tactroller.api.TouchpadContact;
 
@@ -259,7 +260,12 @@ public final class InputPublisher {
             // Focus is leaving: from here on the focal gate suppresses this window's key events, so the
             // release edges for anything still held would never arrive and the consumer would keep it
             // latched forever. A gate on *delivery* must not desynchronize *state*, so unwind now, while
-            // what is held is still known. Releases are inert -- they cannot fire a command.
+            // what is held is still known.
+            //
+            // Each is UNWOUND, never LIFTED: the key may well still be down, in somebody else's window. A release
+            // was once inert, but one that ends a hold is the command itself (push to talk, a dead-man switch),
+            // and a made-up release must cancel it, not fire it. The reason rides on the release because a
+            // consumer reading one event cannot see the focus edge that follows it.
             //
             // This is not hypothetical: opening a modal dialog with Ctrl+Shift+O and landing focus on
             // another window left CONTROL and SHIFT latched here, and every Ctrl-only global shortcut
@@ -267,7 +273,7 @@ public final class InputPublisher {
             // widget's own chords ask "is CONTROL among them?" and kept working -- which is what made
             // the symptom so lopsided).
             for (Key k : heldWhileFocused) {
-                bus.publish(events, new InputEvent.KeyReleased(k, ts));
+                bus.publish(events, new InputEvent.KeyReleased(k, Release.UNWOUND, ts));
             }
         }
         bus.publish(events, new InputEvent.FocusChanged(f.focused(), ts));

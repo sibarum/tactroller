@@ -22,8 +22,18 @@ public interface InputSink {
     default void keyPressed(Key key, long timestampNanos) {
     }
 
-    /** A key came up: {@link InputEvent.KeyReleased}. */
+    /** A key came up, or was unwound, alike: {@link InputEvent.KeyReleased}, for a consumer the reason means nothing to. */
     default void keyReleased(Key key, long timestampNanos) {
+    }
+
+    /**
+     * A key came up ({@link Release#LIFTED}) or this window stopped hearing it ({@link Release#UNWOUND}):
+     * {@link InputEvent.KeyReleased}. Override this one where a release does something, so an unwound release can
+     * cancel instead. By default it hands on to {@link #keyReleased(Key, long)}, so a consumer that treats every
+     * release alike overrides only that.
+     */
+    default void keyReleased(Key key, Release why, long timestampNanos) {
+        keyReleased(key, timestampNanos);
     }
 
     /** The pointer moved to {@code (x, y)}, by {@code (dx, dy)}: {@link InputEvent.PointerMoved}. */

@@ -112,4 +112,37 @@ class InputSinkTest {
         }
         assertEquals(List.of("MENU"), heard, "a consumer declares its interest by what it overrides");
     }
+
+    /** A release made without a reason is one that came up: every caller that predates the reason means that. */
+    @Test
+    void aReleaseWithNoReasonGivenWasLifted() {
+        assertEquals(Release.LIFTED, new InputEvent.KeyReleased(Key.A, 2).why());
+        assertEquals(new InputEvent.KeyReleased(Key.A, Release.LIFTED, 2), new InputEvent.KeyReleased(Key.A, 2));
+    }
+
+    /**
+     * A consumer that treats every release alike overrides the two-argument method and hears unwound releases there
+     * too, as it always did; one for which a release does something overrides the three-argument one and is told why.
+     */
+    @Test
+    void theReasonReachesWhoAsksForItAndEveryoneElseHearsARelease() {
+        List<InputEvent> both = List.of(
+                new InputEvent.KeyReleased(Key.A, Release.LIFTED, 1),
+                new InputEvent.KeyReleased(Key.B, Release.UNWOUND, 2));
+
+        Log alike = new Log();
+        both.forEach(e -> e.emitTo(alike));
+        assertEquals(List.of("keyReleased A 1", "keyReleased B 2"), alike.heard,
+                "an unwound release still keeps state in step for a consumer that ignores the reason");
+
+        List<String> told = new ArrayList<>();
+        InputSink holds = new InputSink() {
+            @Override
+            public void keyReleased(Key key, Release why, long t) {
+                told.add(key + " " + why);
+            }
+        };
+        both.forEach(e -> e.emitTo(holds));
+        assertEquals(List.of("A LIFTED", "B UNWOUND"), told);
+    }
 }

@@ -1,6 +1,7 @@
 package sibarum.tactroller.api;
 
 import java.util.List;
+import java.util.Objects;
 
 /**
  * A single input event, delivered identically on every host OS.
@@ -42,11 +43,25 @@ public interface InputEvent {
         }
     }
 
-    /** A key transitioned from down to up. */
-    record KeyReleased(Key key, long timestampNanos) implements InputEvent {
+    /**
+     * A key transitioned from down to up, or this window stopped hearing it: {@code why} says which.
+     *
+     * @param why {@link Release#LIFTED} for a key that came up, {@link Release#UNWOUND} for one released because focus
+     *            left while it was held
+     */
+    record KeyReleased(Key key, Release why, long timestampNanos) implements InputEvent {
+        public KeyReleased {
+            Objects.requireNonNull(why, "why");
+        }
+
+        /** A key that came up: {@link Release#LIFTED}. */
+        public KeyReleased(Key key, long timestampNanos) {
+            this(key, Release.LIFTED, timestampNanos);
+        }
+
         @Override
         public void emitTo(InputSink sink) {
-            sink.keyReleased(key, timestampNanos);
+            sink.keyReleased(key, why, timestampNanos);
         }
     }
 

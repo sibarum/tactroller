@@ -11,6 +11,7 @@ import sibarum.tactroller.api.Modifier;
 import sibarum.tactroller.api.MouseButton;
 import sibarum.tactroller.api.PointerDelta;
 import sibarum.tactroller.api.PointerSample;
+import sibarum.tactroller.api.Release;
 import sibarum.tactroller.api.ScrollDelta;
 import sibarum.tactroller.api.TouchpadContact;
 
@@ -344,6 +345,45 @@ class InputPublisherTest {
         assertEquals(Set.of(Key.LEFT_CONTROL, Key.LEFT_SHIFT), released,
                 "both held modifiers must be released when focus leaves, or they latch");
         assertTrue(got.stream().anyMatch(e -> e instanceof InputEvent.FocusChanged fc && !fc.focused()));
+    }
+
+    /**
+     * The unwind's releases are made up, and say so. The key may still be down in another window, so a release that
+     * ends a hold (push to talk, a dead-man switch) must be able to cancel instead of firing, and it can tell only from
+     * the release: the focus edge comes after it.
+     */
+    @Test
+    void anUnwoundReleaseSaysItWasUnwound() {
+        Atchung bus = Atchung.create();
+        InputPublisher pub = new InputPublisher(bus);
+        List<InputEvent> got = new ArrayList<>();
+        bus.subscribe(pub.events(), got::add);
+
+        pub.publish(held(Set.of(Key.SPACE), true));
+        got.clear();
+        pub.publish(held(Set.of(Key.SPACE), false));
+
+        List<InputEvent.KeyReleased> released = got.stream()
+                .filter(e -> e instanceof InputEvent.KeyReleased)
+                .map(e -> (InputEvent.KeyReleased) e)
+                .toList();
+        assertEquals(1, released.size(), got.toString());
+        assertEquals(Release.UNWOUND, released.get(0).why());
+    }
+
+    /** And a key that really came up says that, whether its edge was queued or read off the poll. */
+    @Test
+    void aReleaseFromAnEdgeWasLifted() {
+        Atchung bus = Atchung.create();
+        InputPublisher pub = new InputPublisher(bus);
+        List<InputEvent> got = new ArrayList<>();
+        bus.subscribe(pub.events(), got::add);
+
+        pub.publish(edges(InputEdge.key(Key.SPACE, true, 1), InputEdge.key(Key.SPACE, false, 2)));
+
+        InputEvent.KeyReleased r = (InputEvent.KeyReleased) got.stream()
+                .filter(e -> e instanceof InputEvent.KeyReleased).findFirst().orElseThrow();
+        assertEquals(Release.LIFTED, r.why());
     }
 
     /** Regaining focus re-asserts physically-held modifiers, so a chord begun elsewhere still works. */
