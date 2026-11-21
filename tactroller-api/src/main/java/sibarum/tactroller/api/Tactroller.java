@@ -562,7 +562,8 @@ public final class Tactroller implements AutoCloseable {
 
     private void runLoop(long periodNanos) {
         EdgeLedger ledger = new EdgeLedger();
-        InputEdge.Sink emit = new EdgeEvents();
+        DeliveredKeys delivered = new DeliveredKeys();
+        InputEdge.Sink emit = new EdgeEvents(delivered);
         int prevX = 0;
         int prevY = 0;
         boolean primed = false;
@@ -595,6 +596,11 @@ public final class Tactroller implements AutoCloseable {
                 List<InputEdge> edges = ledger.settle(queued, keys, pointer.buttons(), xy[0], xy[1], now,
                         (sx, sy) -> project(sx, sy, space));
 
+                // The gate closing would strand every key a listener believes is down, its release dropped with the
+                // rest; unwind them first, as UNWOUND, ahead of the focus edge as the bus publisher does.
+                for (InputEvent.KeyReleased r : delivered.gate(gated, now)) {
+                    dispatch(r);
+                }
                 if (focused != prevFocused && backend.isWindowAttached()) {
                     dispatch(new InputEvent.FocusChanged(focused, now));
                     prevFocused = focused;
@@ -686,14 +692,23 @@ public final class Tactroller implements AutoCloseable {
 
     /** The event loop's edges, each dispatched as the event it is, at its own time and place. */
     private final class EdgeEvents implements InputEdge.Sink {
+        private final DeliveredKeys delivered;
+
+        EdgeEvents(DeliveredKeys delivered) {
+            this.delivered = delivered;
+        }
+
         @Override
         public void keyPressed(Key key, long timestampNanos) {
+            delivered.pressed(key);
             dispatch(new InputEvent.KeyPressed(key, timestampNanos));
         }
 
         @Override
         public void keyReleased(Key key, long timestampNanos) {
-            dispatch(new InputEvent.KeyReleased(key, timestampNanos));
+            if (delivered.released(key)) {   // never a release for a press the listeners were not told of
+                dispatch(new InputEvent.KeyReleased(key, timestampNanos));
+            }
         }
 
         @Override
