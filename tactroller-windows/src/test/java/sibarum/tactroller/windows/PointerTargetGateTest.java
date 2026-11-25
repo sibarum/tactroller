@@ -17,6 +17,7 @@ import java.lang.invoke.MethodHandle;
 import static java.lang.foreign.ValueLayout.ADDRESS;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static java.lang.foreign.ValueLayout.JAVA_SHORT;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -120,6 +121,80 @@ class PointerTargetGateTest {
             assertTrue(below.isPointerTarget(), "the control: uncovered now, the back window is the target again");
         } finally {
             above.close();
+            below.close();
+            destroyWindow(over);
+            destroyWindow(under);
+        }
+    }
+
+    /**
+     * A press withheld because another window was over this one is not let back in by the poll. The poll reads the
+     * button from the whole desktop, so it says held for the whole of the other window's drag; reported as held, the
+     * frame's ledger made up the press the backend had withheld, and judged it where the cursor was by then. Dragging
+     * a window that lay over another, the cursor runs ahead of the window it drags, out over the one beneath, and
+     * that one took the made-up press and every move after it: what it showed was dragged along under the window.
+     */
+    @Test
+    @SuppressWarnings("restricted")
+    void aPressAnotherWindowWasOverIsNotHeldHereUntilItComesUp() throws Throwable {
+        int[] cursor = cursorPos();
+        long under = createWindow(cursor[0] - SIZE / 2, cursor[1] - SIZE / 2);
+        long over = createWindow(cursor[0] - SIZE / 2, cursor[1] - SIZE / 2);
+        assumeTrue(under != 0L && over != 0L, "could not create test windows (no interactive desktop?)");
+
+        WindowsInputBackend below = new WindowsInputBackend();
+        try {
+            below.initialize();
+            below.attach(NativeWindow.ofHwnd(under));
+            below.drainEdges();
+            int left = 1;   // LEFT's bit, as the poll reads the desktop
+
+            // The press lands on the window in front, and the desktop says LEFT is held from here on.
+            below.acceptButton(MouseButton.LEFT, true, cursor[0], cursor[1], System.nanoTime());
+            assertFalse(pressed(below.drainEdges()), "the covered window queued a press made on the one over it");
+            assertEquals(0, below.heldFor(left),
+                    "the poll reports a button held whose press another window took, and the ledger makes the press up");
+
+            // The cursor runs out from under the window it drags, over this one: still not this window's press.
+            destroyWindow(over);
+            over = 0L;
+            assertTrue(below.isPointerTarget(), "the control: uncovered now, the window is the pointer's target");
+            assertEquals(0, below.heldFor(left),
+                    "uncovered mid-drag, the window took the other window's press as its own");
+
+            // The release ends it: the next press, which is this window's, is held as ever.
+            below.acceptButton(MouseButton.LEFT, false, cursor[0], cursor[1], System.nanoTime());
+            assertEquals(left, below.heldFor(left), "a release did not end the withheld press");
+            below.acceptButton(MouseButton.LEFT, true, cursor[0], cursor[1], System.nanoTime());
+            assertTrue(pressed(below.drainEdges()), "the window lost a press on itself");
+            assertEquals(left, below.heldFor(left), "the window's own press is not reported held");
+        } finally {
+            below.close();
+            destroyWindow(over);
+            destroyWindow(under);
+        }
+    }
+
+    /** A withheld press whose release never reached the pump ends when the desktop says the button is up. */
+    @Test
+    @SuppressWarnings("restricted")
+    void aWithheldPressEndsWhenTheButtonIsUpEvenWithoutItsRelease() throws Throwable {
+        int[] cursor = cursorPos();
+        long under = createWindow(cursor[0] - SIZE / 2, cursor[1] - SIZE / 2);
+        long over = createWindow(cursor[0] - SIZE / 2, cursor[1] - SIZE / 2);
+        assumeTrue(under != 0L && over != 0L, "could not create test windows (no interactive desktop?)");
+
+        WindowsInputBackend below = new WindowsInputBackend();
+        try {
+            below.initialize();
+            below.attach(NativeWindow.ofHwnd(under));
+            int left = 1;
+            below.acceptButton(MouseButton.LEFT, true, cursor[0], cursor[1], System.nanoTime());
+            assertEquals(0, below.heldFor(left), "the withheld press is reported held");
+            assertEquals(0, below.heldFor(0), "the button is up");
+            // A press the pump never heard (raw input off meanwhile): the poll is all there is, and it is believed.
+            assertEquals(left, below.heldFor(left), "a withheld press outlived its button coming up");
+        } finally {
             below.close();
             destroyWindow(over);
             destroyWindow(under);

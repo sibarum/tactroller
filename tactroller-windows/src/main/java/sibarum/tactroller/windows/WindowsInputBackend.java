@@ -125,6 +125,12 @@ public final class WindowsInputBackend implements InputBackend {
     private final StringBuilder charBuf = new StringBuilder();
     private final Object charLock = new Object();
     private long charsDropped;   // under charLock: see InputBackend.charsDropped
+    /**
+     * The buttons whose last press another window was drawn over ({@link #acceptButton}), as {@link #BUTTON_SETS}
+     * bits: set by the pump thread when it withholds the press, cleared by the release, and by the poll once the
+     * button is up. While a bit is set the poll does not report that button held: see {@link #heldFor}.
+     */
+    private final AtomicInteger withheldButtons = new AtomicInteger();
     // Key and button edges, in order, queued on the pump thread, drained by the loop/poll thread.
     private final ArrayDeque<InputEdge> edgeQueue = new ArrayDeque<>();
     private final Object edgeLock = new Object();
@@ -289,6 +295,15 @@ public final class WindowsInputBackend implements InputBackend {
      * its own close button, and one click closed both. Occlusion is the one part of the question another window can
      * change between the click and the frame, so it is answered here, as the report arrives. A release is always
      * queued: it can only end a press this window was shown, and the poll settles a press that was never queued.
+     *
+     * <p><b>A press withheld here stays withheld until the button comes up.</b> Dropping it from the queue is not
+     * enough on its own, because the poll reads the button from the whole desktop ({@code GetAsyncKeyState}): it
+     * still says held, and the frame's ledger, finding a button held that it never saw go down, makes the press up
+     * itself, at the frame's time and the frame's cursor, and the frame's gate judges it there. Drag a window lying
+     * over this one, and once a frame finds the cursor a little ahead of the window it drags (the window follows
+     * the cursor late), this window takes the made-up press, and with it every move of the rest of the drag: the
+     * content under the other window was dragged along with it. So the poll leaves the button out ({@link #heldFor})
+     * until this release, or a poll that finds it up, ends the press.
      */
     void acceptButton(MouseButton button, boolean down, int x, int y, long nanos) {
         if (pinnedClient != NO_PIN) {
@@ -297,10 +312,41 @@ public final class WindowsInputBackend implements InputBackend {
             x = PointerPin.x(pin);
             y = PointerPin.y(pin);
         }
+        int bit = buttonBit(button);
         if (down && coveredAt(x, y)) {
+            withheldButtons.getAndUpdate(w -> w | bit);
             return;
         }
+        // A press this window takes, or any release, ends whatever was withheld for this button.
+        withheldButtons.getAndUpdate(w -> w & ~bit);
         queueEdge(InputEdge.button(button, down, x, y, nanos));
+    }
+
+    /**
+     * The buttons the poll reports held, from the desktop's {@code asyncHeld} ({@link #BUTTON_SETS} bits): those held
+     * less those whose press another window was over ({@link #acceptButton}). A withheld button the desktop says is
+     * up has been released, whether or not its release reached the pump (raw input may have been dropped meanwhile),
+     * so it is forgotten here. Loop/poll thread.
+     */
+    int heldFor(int asyncHeld) {
+        int withheld = withheldButtons.get();
+        if (withheld == 0) {
+            return asyncHeld;
+        }
+        int up = withheld & ~asyncHeld;
+        if (up != 0) {
+            withheldButtons.getAndUpdate(w -> w & ~up);
+        }
+        return asyncHeld & ~withheld;
+    }
+
+    /** {@code button} as its {@link #BUTTON_SETS} bit. */
+    private static int buttonBit(MouseButton button) {
+        return switch (button) {
+            case LEFT -> 1;
+            case RIGHT -> 2;
+            case MIDDLE -> 4;
+        };
     }
 
     /**
@@ -515,7 +561,7 @@ public final class WindowsInputBackend implements InputBackend {
                 y = pointBuffer.get(JAVA_INT, 4);
             }
             int held = (down(VK_LBUTTON) ? 1 : 0) | (down(VK_RBUTTON) ? 2 : 0) | (down(VK_MBUTTON) ? 4 : 0);
-            return new PointerState(x, y, BUTTON_SETS[held]);
+            return new PointerState(x, y, BUTTON_SETS[heldFor(held)]);
         } catch (BackendException e) {
             throw e;
         } catch (Throwable t) {
