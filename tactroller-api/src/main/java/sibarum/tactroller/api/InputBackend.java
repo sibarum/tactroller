@@ -362,6 +362,48 @@ public interface InputBackend extends AutoCloseable {
         return List.of();
     }
 
+    // ---- Gamepads ---------------------------------------------------------
+
+    /**
+     * @return whether this backend reads gamepads. {@code true} means the plumbing exists, not that a pad is
+     *         connected: without one {@link #pollGamepads()} simply stays empty.
+     */
+    default boolean supportsGamepads() {
+        return false;
+    }
+
+    /**
+     * Every connected gamepad as it is now, ordered by slot: state, not an accumulator, so two readers see the same
+     * thing. Raw, as the device reports it, with no dead zone: {@link Tactroller} applies that, so it is the same on
+     * every backend. Empty when no pad is connected or the backend has no gamepad plumbing.
+     *
+     * <p>Like keys, a gamepad is not a per-window device: the backend reports it whatever window has focus, and the
+     * focal gate is applied above it. Loop/poll thread. Backends should return the same instances while nothing has
+     * changed, so an idle pad costs no allocation.
+     */
+    default List<GamepadState> pollGamepads() throws BackendException {
+        return List.of();
+    }
+
+    /** @return whether this backend can drive gamepad vibration motors. */
+    default boolean supportsRumble() {
+        return false;
+    }
+
+    /**
+     * Set the vibration motors of the pad in {@code slot}, each from 0 (off) to 1 (full), until set again. The low
+     * frequency motor is the heavy one, usually in the left grip; the high frequency one the light one, in the right.
+     * A slot with no pad connected is ignored. Any thread.
+     *
+     * <p>A backend must stop every motor it started when it is {@linkplain #close() closed}: a pad left vibrating
+     * after its application has gone is the one thing a person cannot fix from the application.
+     *
+     * @throws UnsupportedOperationException if {@link #supportsRumble()} is false
+     */
+    default void rumble(int slot, float lowFrequency, float highFrequency) throws BackendException {
+        throw new UnsupportedOperationException(name() + " cannot drive gamepad vibration");
+    }
+
     /** Release native resources. Idempotent. */
     @Override
     void close();

@@ -40,6 +40,13 @@ import java.util.Set;
  * this window's. {@link #pressTarget()} says a press there is this window's too, which it is not over a part the window
  * manager owns, such as a resize grip the window draws ({@link PointerTarget#WINDOW_MANAGER}). The second implies the
  * first.
+ *
+ * <p>{@link #gamepads()} are the connected pads at snapshot time, dead zone applied, ordered by slot, and
+ * {@link #previousGamepads()} the same at the previous snapshot (the same list on the first). Gamepads are polled, so
+ * their edges are the difference between the two: {@link #wasPressed(int, GamepadButton)} is a button down now and not
+ * then, and a press and release that both fell between two snapshots are not seen. A pad that connected since the
+ * previous snapshot has everything it holds pressed; one that went away has everything it held released. Like keys,
+ * the pads are reported whatever the focus; {@link #focused()} says whether they are this window's.
  */
 public record InputFrame(
         Set<Key> heldKeys,
@@ -60,9 +67,13 @@ public record InputFrame(
         List<TouchpadContact> touchpadContacts,
         List<InputEdge> edges,
         boolean pressTarget,
-        List<PointerSample> pointerPath) {
+        List<PointerSample> pointerPath,
+        List<GamepadState> gamepads,
+        List<GamepadState> previousGamepads) {
 
     public InputFrame {
+        gamepads = gamepads == null ? List.of() : List.copyOf(gamepads);
+        previousGamepads = previousGamepads == null ? gamepads : List.copyOf(previousGamepads);
         // A press can only be this window's where the pointer is.
         pressTarget = pressTarget && pointerTarget;
         edges = List.copyOf(edges);
@@ -76,6 +87,17 @@ public record InputFrame(
         modifiers = Set.copyOf(modifiers);
         typedChars = typedChars == null || typedChars.length == 0 ? InputBackend.NO_CHARS : typedChars.clone();
         pointerPath = pointerPath == null ? List.of() : List.copyOf(pointerPath);
+    }
+
+    /** A frame with no {@link #gamepads()}: what every frame was before gamepads, and still is without one. */
+    public InputFrame(Set<Key> heldKeys, Set<Key> pressedKeys, Set<Key> releasedKeys, Set<MouseButton> heldButtons,
+            Set<MouseButton> pressedButtons, Set<MouseButton> releasedButtons, Set<Modifier> modifiers, int pointerX,
+            int pointerY, PointerDelta motion, ScrollDelta scroll, boolean focused, long timestampNanos,
+            int[] typedChars, boolean pointerTarget, List<TouchpadContact> touchpadContacts, List<InputEdge> edges,
+            boolean pressTarget, List<PointerSample> pointerPath) {
+        this(heldKeys, pressedKeys, releasedKeys, heldButtons, pressedButtons, releasedButtons, modifiers, pointerX,
+                pointerY, motion, scroll, focused, timestampNanos, typedChars, pointerTarget, touchpadContacts, edges,
+                pressTarget, pointerPath, List.of(), List.of());
     }
 
     /** A frame with no {@link #pointerPath()}: what every frame was before pointer history, and still is without it. */
@@ -132,5 +154,53 @@ public record InputFrame(
     /** @return whether {@code modifier} is active this frame. */
     public boolean hasModifier(Modifier modifier) {
         return modifiers.contains(modifier);
+    }
+
+    /** @return the pad in {@code slot} this frame, or empty if none is connected there. */
+    public java.util.Optional<GamepadState> gamepad(int slot) {
+        return java.util.Optional.ofNullable(find(gamepads, slot));
+    }
+
+    /** @return whether {@code button} of the pad in {@code slot} is held this frame; false with no pad there. */
+    public boolean isDown(int slot, GamepadButton button) {
+        GamepadState s = find(gamepads, slot);
+        return s != null && s.isDown(button);
+    }
+
+    /** @return whether {@code button} of the pad in {@code slot} is down this frame and was not at the previous one. */
+    public boolean wasPressed(int slot, GamepadButton button) {
+        GamepadState before = find(previousGamepads, slot);
+        return isDown(slot, button) && (before == null || !before.isDown(button));
+    }
+
+    /** @return whether {@code button} of the pad in {@code slot} was down at the previous frame and is not now. */
+    public boolean wasReleased(int slot, GamepadButton button) {
+        GamepadState before = find(previousGamepads, slot);
+        return before != null && before.isDown(button) && !isDown(slot, button);
+    }
+
+    /** @return {@code axis} of the pad in {@code slot} this frame, dead zone applied; 0 with no pad there. */
+    public float axis(int slot, GamepadAxis axis) {
+        GamepadState s = find(gamepads, slot);
+        return s == null ? 0f : s.axis(axis);
+    }
+
+    /** @return whether a pad is in {@code slot} this frame and was not at the previous one. */
+    public boolean wasConnected(int slot) {
+        return find(gamepads, slot) != null && find(previousGamepads, slot) == null;
+    }
+
+    /** @return whether a pad was in {@code slot} at the previous frame and is not now. */
+    public boolean wasDisconnected(int slot) {
+        return find(previousGamepads, slot) != null && find(gamepads, slot) == null;
+    }
+
+    private static GamepadState find(List<GamepadState> pads, int slot) {
+        for (GamepadState s : pads) {
+            if (s.slot() == slot) {
+                return s;
+            }
+        }
+        return null;
     }
 }

@@ -1,6 +1,7 @@
 package sibarum.tactroller.windows;
 
 import sibarum.tactroller.api.BackendException;
+import sibarum.tactroller.api.GamepadState;
 import sibarum.tactroller.api.InputBackend;
 import sibarum.tactroller.api.InputEdge;
 import sibarum.tactroller.api.Key;
@@ -141,6 +142,7 @@ public final class WindowsInputBackend implements InputBackend {
 
     private Arena arena;
     private MemorySegment pointBuffer;      // reusable POINT for pollPointer (loop/poll thread)
+    private volatile XInputPads xinput;     // null without XInput, and once closed
 
     // user32 / kernel32 handles.
     private MethodHandle getCursorPos;
@@ -253,6 +255,10 @@ public final class WindowsInputBackend implements InputBackend {
 
             // RawInput (wheel, raw motion, typed text) is process-scoped, so the hub owns it and fans each
             // report into this instance via acceptRawMouse/acceptChars. Never register RawInput from here.
+            // Gamepads: XInput is polled and process-free, so each backend binds its own. Absent on a system with
+            // neither XInput library, which leaves supportsGamepads() false rather than failing the backend.
+            xinput = XInputPads.bind(arena);
+
             WindowsRawInputHub.register(this);
         } catch (BackendException e) {
             throw e;
@@ -689,6 +695,40 @@ public final class WindowsInputBackend implements InputBackend {
             return List.of();
         }
         return contacts;
+    }
+
+    // ---- Gamepads ---------------------------------------------------------
+
+    @Override
+    public boolean supportsGamepads() {
+        return xinput != null;
+    }
+
+    /** No pads for an {@link #unattended} window: a background run is deaf to the real devices, pads included. */
+    @Override
+    public List<GamepadState> pollGamepads() throws BackendException {
+        XInputPads pads = xinput;
+        if (pads == null || unattended) {
+            return List.of();
+        }
+        return pads.poll(System.nanoTime());
+    }
+
+    @Override
+    public boolean supportsRumble() {
+        return xinput != null;
+    }
+
+    /** Ignored for an {@link #unattended} window: a background run must not shake the pad in the person's hands. */
+    @Override
+    public void rumble(int slot, float lowFrequency, float highFrequency) throws BackendException {
+        XInputPads pads = xinput;
+        if (pads == null) {
+            throw new UnsupportedOperationException(name() + " has no XInput");
+        }
+        if (!unattended) {
+            pads.rumble(slot, lowFrequency, highFrequency);
+        }
     }
 
     @Override
@@ -1217,6 +1257,11 @@ public final class WindowsInputBackend implements InputBackend {
         // lifetime is independent of any instance, closing whichever window opened first cannot leave the
         // surviving windows deaf to wheel and typed text.
         WindowsRawInputHub.unregister(this);
+        XInputPads pads = xinput;
+        xinput = null;
+        if (pads != null) {
+            pads.stopRumble();   // before the arena goes: the motors would otherwise run on after the application
+        }
         if (arena != null) {
             arena.close();
             arena = null;

@@ -20,6 +20,7 @@
     "downcalls": [
         { "returnType": "jint", "parameterTypes": ["void*"] },
         { "returnType": "jint", "parameterTypes": ["jint", "jint"] },
+        { "returnType": "jint", "parameterTypes": ["jint", "void*"] },
         { "returnType": "jshort", "parameterTypes": ["jint"] },
         { "returnType": "jint", "parameterTypes": ["jint"] },
         { "returnType": "jint", "parameterTypes": ["void*", "void*"] },

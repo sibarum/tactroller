@@ -63,4 +63,27 @@ public interface InputSink {
     /** The fingers on the touchpad changed; {@code contacts} is all of them: {@link InputEvent.TouchpadChanged}. */
     default void touchpadChanged(List<TouchpadContact> contacts, long timestampNanos) {
     }
+
+    /** A gamepad was connected in {@code slot}: {@link InputEvent.GamepadConnected}. */
+    default void gamepadConnected(int slot, long timestampNanos) {
+    }
+
+    /** The gamepad in {@code slot} was disconnected: {@link InputEvent.GamepadDisconnected}. */
+    default void gamepadDisconnected(int slot, long timestampNanos) {
+    }
+
+    /** A gamepad button went down: {@link InputEvent.GamepadButtonPressed}. */
+    default void gamepadButtonPressed(int slot, GamepadButton button, long timestampNanos) {
+    }
+
+    /**
+     * A gamepad button came up ({@link Release#LIFTED}), or was released because focus left or the pad went away
+     * ({@link Release#UNWOUND}): {@link InputEvent.GamepadButtonReleased}.
+     */
+    default void gamepadButtonReleased(int slot, GamepadButton button, Release why, long timestampNanos) {
+    }
+
+    /** A stick axis or trigger moved to {@code value}: {@link InputEvent.GamepadAxisMoved}. */
+    default void gamepadAxisMoved(int slot, GamepadAxis axis, float value, long timestampNanos) {
+    }
 }

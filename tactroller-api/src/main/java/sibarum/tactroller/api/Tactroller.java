@@ -98,6 +98,15 @@ public final class Tactroller implements AutoCloseable {
     private boolean snapPrimed;
     private int snapPrevX;
     private int snapPrevY;
+    private List<GamepadState> snapPads = List.of();
+
+    private volatile GamepadDeadZone gamepadDeadZone = GamepadDeadZone.DEFAULT;
+    // The last raw pads and what the dead zone made of them, so a pad that has not changed costs no allocation: the
+    // backend hands back the same instances while nothing changes. Under zoneLock, since a poll may race the loop.
+    private final Object zoneLock = new Object();
+    private List<GamepadState> zoneRaw = List.of();
+    private List<GamepadState> zoneOut = List.of();
+    private GamepadDeadZone zoneUsed = GamepadDeadZone.DEFAULT;
 
     private Tactroller(InputBackend backend) {
         this.backend = backend;
@@ -215,6 +224,95 @@ public final class Tactroller implements AutoCloseable {
         return backend.pollTouchpad();
     }
 
+    // ---- Gamepads ---------------------------------------------------------
+
+    /** @return whether the backend reads gamepads (which does not mean one is connected). */
+    public boolean supportsGamepads() {
+        return backend.supportsGamepads();
+    }
+
+    /**
+     * @return every connected gamepad now, ordered by slot, with the {@linkplain #setGamepadDeadZone dead zone}
+     *         applied. State, not a drain, so it can be read alongside {@link #snapshot()} or the event loop without
+     *         stealing anything. Reported whatever the focus, like {@link #isKeyDown(Key)}.
+     */
+    public List<GamepadState> pollGamepads() throws BackendException {
+        return zonedGamepads();
+    }
+
+    /** @return the pad in {@code slot} now, dead zone applied, or empty if none is connected there. */
+    public java.util.Optional<GamepadState> gamepad(int slot) throws BackendException {
+        for (GamepadState s : zonedGamepads()) {
+            if (s.slot() == slot) {
+                return java.util.Optional.of(s);
+            }
+        }
+        return java.util.Optional.empty();
+    }
+
+    /**
+     * Set the dead zone applied to every gamepad's sticks and triggers, in polls, snapshots and events alike.
+     * {@link GamepadDeadZone#DEFAULT} until changed; {@link GamepadDeadZone#NONE} for raw values. Any thread.
+     */
+    public void setGamepadDeadZone(GamepadDeadZone deadZone) {
+        this.gamepadDeadZone = Objects.requireNonNull(deadZone, "deadZone");
+    }
+
+    public GamepadDeadZone gamepadDeadZone() {
+        return gamepadDeadZone;
+    }
+
+    /** @return whether the backend can drive gamepad vibration. */
+    public boolean supportsRumble() {
+        return backend.supportsRumble();
+    }
+
+    /**
+     * Run the vibration motors of the pad in {@code slot}, each from 0 (off) to 1 (full), until set again: the low
+     * frequency motor is the heavy one, the high frequency one the light one. {@code rumble(slot, 0, 0)} stops it. A
+     * slot with no pad is ignored. Any thread.
+     *
+     * <p>The motors keep running until told otherwise, focus leaving included: an application that rumbles for an
+     * explosion stops it itself. Closing this {@code Tactroller} stops every motor it started.
+     *
+     * @throws IllegalArgumentException      if a strength is outside [0, 1]
+     * @throws UnsupportedOperationException if {@link #supportsRumble()} is false
+     */
+    public void rumble(int slot, double lowFrequency, double highFrequency) throws BackendException {
+        if (!(lowFrequency >= 0 && lowFrequency <= 1) || !(highFrequency >= 0 && highFrequency <= 1)) {
+            throw new IllegalArgumentException(
+                    "rumble strengths must be in [0, 1]: " + lowFrequency + ", " + highFrequency);
+        }
+        backend.rumble(slot, (float) lowFrequency, (float) highFrequency);
+    }
+
+    /** The backend's pads with the dead zone applied, reusing what it made of any pad that has not changed. */
+    private List<GamepadState> zonedGamepads() throws BackendException {
+        List<GamepadState> raw = backend.pollGamepads();
+        GamepadDeadZone dz = gamepadDeadZone;
+        synchronized (zoneLock) {
+            if (raw == zoneRaw && dz == zoneUsed) {
+                return zoneOut;
+            }
+            List<GamepadState> out;
+            if (raw.isEmpty()) {
+                out = List.of();
+            } else {
+                GamepadState[] zoned = new GamepadState[raw.size()];
+                boolean sameShape = dz == zoneUsed && raw.size() == zoneRaw.size();
+                for (int i = 0; i < zoned.length; i++) {
+                    GamepadState s = raw.get(i);
+                    zoned[i] = sameShape && zoneRaw.get(i) == s ? zoneOut.get(i) : dz.apply(s);
+                }
+                out = List.of(zoned);
+            }
+            zoneRaw = raw;
+            zoneOut = out;
+            zoneUsed = dz;
+            return out;
+        }
+    }
+
     /**
      * Capture an immutable {@link InputFrame} for this frame: held keys/buttons/modifiers, the
      * pressed/released edges since the previous snapshot, relative motion, scroll, focus and pointer
@@ -253,6 +351,7 @@ public final class Tactroller implements AutoCloseable {
         PointerState p = backend.pollPointer();
         Set<Key> keys = backend.pollKeys();
         List<TouchpadContact> touchpad = backend.pollTouchpad();
+        List<GamepadState> pads = zonedGamepads();
         Set<MouseButton> buttons = p.buttons();
         int[] xy = project(p.x(), p.y(), space);
         long now = System.nanoTime();
@@ -275,7 +374,8 @@ public final class Tactroller implements AutoCloseable {
                 buttons, sets.pressedButtons, sets.releasedButtons,
                 Modifier.from(keys),
                 xy[0], xy[1], motion, scroll, focused, now, chars, target.over(), touchpad, edges, target.presses(),
-                path);
+                path, pads, snapPrimed ? snapPads : pads);
+        snapPads = pads;
 
         // How much actually happened this frame. A frame loop that is busy with nothing to do and a frame
         // loop drowning in edges look identical from the outside and are opposite problems; this is the line
@@ -569,6 +669,7 @@ public final class Tactroller implements AutoCloseable {
         boolean primed = false;
         boolean prevFocused = true;
         List<TouchpadContact> prevTouchpad = List.of();
+        GamepadTracker padTracker = new GamepadTracker();
 
         while (!stopRequested && !Thread.currentThread().isInterrupted()) {
             long tickStart = System.nanoTime();
@@ -585,6 +686,7 @@ public final class Tactroller implements AutoCloseable {
                 PointerState pointer = backend.pollPointer();
                 Set<Key> keys = backend.pollKeys();
                 List<TouchpadContact> touchpad = backend.pollTouchpad();
+                List<GamepadState> pads = zonedGamepads();
                 long now = System.nanoTime();
 
                 // Snapshot the coordinate space once and project once, so both the emitted position
@@ -630,6 +732,9 @@ public final class Tactroller implements AutoCloseable {
                     dispatch(new InputEvent.TouchpadChanged(touchpad, now));
                     prevTouchpad = touchpad;
                 }
+                // Pads are focal, like keys: the tracker withholds presses, unwinds held buttons and rests the axes
+                // while gated, and reports connections whatever the gate.
+                padTracker.update(pads, gated, now, this::dispatch);
 
                 prevX = xy[0];
                 prevY = xy[1];

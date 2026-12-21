@@ -1,5 +1,18 @@
 # Tactroller — TODO
 
+## Gamepads: try them with a real pad
+
+XInput gamepads (`XInputPads`) are bound and polled, and the decoding, dead zone, edges and focus rules are under test
+(`XInputPadsTest`, `GamepadTrackerTest`, `GamepadSnapshotTest`, `GamepadPublishTest`), but no real pad has gone through
+them yet. With an Xbox pad: check that every button maps where `GamepadButton` says, that the sticks read up and right
+as positive and rest at 0 inside the default dead zone, that a pad plugged in mid-run appears within a second and one
+pulled out releases what it held, that `rumble` drives both motors and closing the application stops them, and that
+alt-tabbing away while holding a button unwinds it. In a background run, check that the pad is ignored and never
+rumbles.
+
+Not read yet: non-XInput HID pads (PlayStation, Switch) and macOS/Linux pads. The HID route is the RawInput hub plus a
+per-device mapping table; Linux would read `/dev/input/event*` through evdev.
+
 ## Queued key and button edges: try them with a real hand
 
 Windows now queues every key and button press and release from RawInput (`drainEdges()`), and `EdgeLedger` settles

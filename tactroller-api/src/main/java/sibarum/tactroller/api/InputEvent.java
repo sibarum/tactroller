@@ -161,4 +161,77 @@ public interface InputEvent {
             sink.touchpadChanged(contacts, timestampNanos);
         }
     }
+
+    /**
+     * A gamepad was connected, or was already connected when listening began. Its buttons and axes follow as their own
+     * events. Delivered whatever the focus, as is {@link GamepadDisconnected}: which pads exist is not input aimed at
+     * a window.
+     *
+     * @param slot the pad's {@link GamepadState#slot() slot}
+     */
+    record GamepadConnected(int slot, long timestampNanos) implements InputEvent {
+        @Override
+        public void emitTo(InputSink sink) {
+            sink.gamepadConnected(slot, timestampNanos);
+        }
+    }
+
+    /**
+     * A gamepad was disconnected. Every button of it a listener was told is down has been released
+     * ({@link Release#UNWOUND}) and every axis returned to 0 just before this, so nothing of it is left held.
+     */
+    record GamepadDisconnected(int slot, long timestampNanos) implements InputEvent {
+        @Override
+        public void emitTo(InputSink sink) {
+            sink.gamepadDisconnected(slot, timestampNanos);
+        }
+    }
+
+    /** A gamepad button went down. Focal, like a key: delivered only while the attached window has focus. */
+    record GamepadButtonPressed(int slot, GamepadButton button, long timestampNanos) implements InputEvent {
+        public GamepadButtonPressed {
+            Objects.requireNonNull(button, "button");
+        }
+
+        @Override
+        public void emitTo(InputSink sink) {
+            sink.gamepadButtonPressed(slot, button, timestampNanos);
+        }
+    }
+
+    /**
+     * A gamepad button came up, or this window stopped hearing it: {@code why} says which.
+     *
+     * @param why {@link Release#LIFTED} for a button that came up; {@link Release#UNWOUND} for one released because
+     *            focus left or the pad was disconnected while it was held
+     */
+    record GamepadButtonReleased(int slot, GamepadButton button, Release why, long timestampNanos)
+            implements InputEvent {
+        public GamepadButtonReleased {
+            Objects.requireNonNull(button, "button");
+            Objects.requireNonNull(why, "why");
+        }
+
+        @Override
+        public void emitTo(InputSink sink) {
+            sink.gamepadButtonReleased(slot, button, why, timestampNanos);
+        }
+    }
+
+    /**
+     * A stick axis or trigger changed value, dead zone applied. Focal, like a key: when focus leaves every axis a
+     * listener was told is off rest is returned to 0, and when focus comes back each is reported where it is.
+     *
+     * @param value -1 to 1 for a stick axis, 0 to 1 for a trigger; see {@link GamepadAxis}
+     */
+    record GamepadAxisMoved(int slot, GamepadAxis axis, float value, long timestampNanos) implements InputEvent {
+        public GamepadAxisMoved {
+            Objects.requireNonNull(axis, "axis");
+        }
+
+        @Override
+        public void emitTo(InputSink sink) {
+            sink.gamepadAxisMoved(slot, axis, value, timestampNanos);
+        }
+    }
 }

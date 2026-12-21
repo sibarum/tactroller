@@ -16,7 +16,7 @@ directly — no third-party runtime dependencies.
 |----------------------|-----------------------------------------------------------------------------|
 | `tactroller`         | Parent POM. Selects the platform module for the host OS via profiles.       |
 | `tactroller-api`     | OS-agnostic API + `InputBackend` SPI (`ServiceLoader`). No native code.      |
-| `tactroller-windows` | Panama bindings to `user32.dll` (`GetCursorPos`, `GetAsyncKeyState`).       |
+| `tactroller-windows` | Panama bindings to `user32.dll` (`GetCursorPos`, `GetAsyncKeyState`) and `xinput1_4.dll` (gamepads). |
 | `tactroller-macos`   | Panama bindings to CoreGraphics (`CGEventSourceKeyState`, `CGEventGetLocation`). |
 | `tactroller-linux`   | Panama bindings to `libX11` (`XQueryPointer`, `XQueryKeymap`).              |
 | `tactroller-clipboard` | Standalone system-clipboard text get/set. Independent of the input subsystem; Windows implemented. |
@@ -92,6 +92,38 @@ try (Tactroller t = Tactroller.open()) {
 `InputEvent` is not sealed and is not switched over: each event calls the one `InputSink` method for its
 kind. The sink's methods are no-ops by default, so a kind of event added later breaks no consumer that does
 not ask for it.
+
+### Gamepads
+
+Up to four Xbox-layout pads on Windows, through XInput (`xinput1_4.dll`, on every Windows from 8 on). Pads come
+through the same three styles as the keyboard:
+
+```java
+InputFrame f = t.snapshot();
+if (f.wasPressed(0, GamepadButton.SOUTH)) jump();        // A on an Xbox pad
+player.move(f.axis(0, GamepadAxis.LEFT_X), f.axis(0, GamepadAxis.LEFT_Y));
+float throttle = f.axis(0, GamepadAxis.RIGHT_TRIGGER);   // 0..1
+
+t.rumble(0, 0.8, 0.2);   // low- and high-frequency motors, 0..1, until set again; rumble(0, 0, 0) stops
+```
+
+- **Buttons are named by position** (`SOUTH`, `EAST`, `WEST`, `NORTH`), not by what is printed on them, because that is
+  what the pad makers disagree on. The triggers are axes, not buttons.
+- **Sticks run from -1 to 1 with up positive**, triggers from 0 to 1. A **radial dead zone** is applied everywhere
+  (polls, snapshots, events): Microsoft's recommended values by default, `setGamepadDeadZone(...)` to tune it,
+  `GamepadDeadZone.NONE` for raw values.
+- **Pads are focal, like keys.** Events (`gamepadConnected`, `gamepadButtonPressed`/`Released`, `gamepadAxisMoved` on
+  `InputSink`) reach only the focused window. When focus leaves, held buttons are released as `Release.UNWOUND` and the
+  sticks go back to 0; a button still held when focus comes back stays withheld until it is pressed again. Pulling a
+  pad out unwinds it the same way before `gamepadDisconnected`. The event loop and the Atchung bridge share these
+  rules (`GamepadTracker`), so both deliver the same stream. Snapshots report pads whatever the focus, as they do keys.
+- **Pads are polled**, so a press and release that both fall between two samples are not seen (as with any XInput
+  game). An empty slot is probed at most once a second, so a pad plugged in shows up within a second.
+- A **background run** (a window its own application cloaked) sees no pads and cannot rumble them. Closing the
+  `Tactroller` stops every motor it started.
+
+PlayStation, Switch and other HID pads that are not XInput are not read yet (they work through Steam Input or
+DS4Windows, which present them as XInput). macOS and Linux report no pads.
 
 ### Drag gestures
 

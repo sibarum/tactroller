@@ -22,6 +22,9 @@ public enum Release {
      * The window stopped hearing the key while it was still believed held, so the release was made up to keep state in
      * step: focus left, and the focal gate will drop the real release when it comes. The key may well still be down. A
      * consumer for which a release does something should treat this as a cancel, not as the person letting go.
+     *
+     * <p>A gamepad button is unwound the same way when focus leaves, and also when its pad is disconnected while it is
+     * held: nobody let go of it, the window just stopped hearing it.
      */
     UNWOUND
 }

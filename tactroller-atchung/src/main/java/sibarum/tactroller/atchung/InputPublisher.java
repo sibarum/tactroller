@@ -5,6 +5,7 @@ import sibarum.atchung.Committer;
 import sibarum.atchung.State;
 import sibarum.atchung.Topic;
 import sibarum.probe.Cause;
+import sibarum.tactroller.api.GamepadTracker;
 import sibarum.tactroller.api.InputEdge;
 import sibarum.tactroller.api.InputEvent;
 import sibarum.tactroller.api.InputFrame;
@@ -58,6 +59,8 @@ import java.util.Set;
  *       moment it crosses the window's edge.</li>
  *   <li><b>Touchpad contacts</b> are positional and held by the touch: delivered while this window is the
  *       pointer's target, and once delivered, until the surface is clear.</li>
+ *   <li><b>Gamepads</b> are focal, like keys, by {@link GamepadTracker}'s rules: buttons and sticks while focused,
+ *       unwound and rested when focus leaves; connections and disconnections whatever the focus.</li>
  *   <li><b>Ungated:</b> focus changes (the gate's own signal) and pointer <em>position</em> State, which is
  *       a passive latest-value read rather than a delivered event.</li>
  * </ul>
@@ -93,6 +96,7 @@ public final class InputPublisher {
     private static final Cause.Source TEXT = Cause.source("input.text", Cause.Kind.INPUT);
     private static final Cause.Source TOUCH = Cause.source("input.touch", Cause.Kind.INPUT);
     private static final Cause.Source FOCUS = Cause.source("input.focus", Cause.Kind.INPUT);
+    private static final Cause.Source GAMEPAD = Cause.source("input.gamepad", Cause.Kind.INPUT);
 
     /** The keys that are modifiers -- the state half of the keyboard, safe to re-assert on focus gain. */
     private static final Set<Key> MODIFIER_KEYS = Set.of(
@@ -107,6 +111,8 @@ public final class InputPublisher {
     private final EdgeGates edgeGates = new EdgeGates();
     /** The touchpad contacts last published -- what a consumer currently believes is on the surface. */
     private List<TouchpadContact> publishedTouchpad = List.of();
+    /** What a consumer has been told about the gamepads: the same rules as the event loop, by the same code. */
+    private final GamepadTracker gamepads = new GamepadTracker();
     /** This frame's pointer path, how far through it {@link #pathUntil} has published, and where the last point was. */
     private List<PointerSample> path = List.of();
     private int pathAt;
@@ -203,6 +209,11 @@ public final class InputPublisher {
             emit(TOUCH, new InputEvent.TouchpadChanged(touch, ts));
             publishedTouchpad = touch;
         }
+
+        // Gamepads are focal, like keys, and the gate must not desynchronize them either: GamepadTracker unwinds held
+        // buttons and rests the sticks when focus leaves, withholds what is still held when it comes back, and reports
+        // pads connecting and going whatever the focus. Ahead of the focus edge, as the key unwind is.
+        gamepads.update(f.gamepads(), !focal, ts, e -> emit(GAMEPAD, e));
 
         if (f.focused() != prevFocused) {
             long previous = Cause.enter(FOCUS.next());
